@@ -33,7 +33,7 @@ env:
   KERNELSU_BRANCH : ""
 
   KERNELSU_AUTO_GET : "true" # if u want easy setting kernelsu, u can true.
-  KERNELSU_AUTO_FORK : "bakasu" # magic, rsuntk, next, bakasu and sukisu
+  KERNELSU_AUTO_FORK : "xxksu" # magic, rsuntk, next, bakasu and sukisu
 
   SUSFS_ENABLE : false
   SUSFS_FIXED : false
@@ -113,13 +113,15 @@ jobs:
         uses: ./.github/workflows/patch-susfs
 
       - name: 🔗 Patch for no-kprobe
-        uses: ./.github/workflows/patch-no-kprobe
+        run: |
+          # Needn't manual hook.
 
       - name: 🪛 Extra Kernel Options
         run: |
           # KernelSU
           cd $GITHUB_WORKSPACE/device_kernel
-
+          echo "CONFIG_KSU_TAMPER_SYSCALL_TABLE=y" >> ./arch/arm64/configs/trident_defconfig
+          sed -i 's/^static DEFINE_RWLOCK(policy_rwlock);$/DEFINE_RWLOCK(policy_rwlock);/' security/selinux/ss/services.c
           sed -i '/KBUILD_CFLAGS   :=/s//& -w/' Makefile
           # AnyKernel3
           sed -i '/^\. tools\/ak3-core\.sh;/a \
