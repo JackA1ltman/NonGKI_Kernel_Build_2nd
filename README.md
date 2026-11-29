@@ -73,6 +73,7 @@ It also aims to provide an easier compilation process using **GitHub Actions**, 
   - [rsuntk](https://github.com/rsuntk/KernelSU) - @rsuntk
     - [rsuntk-SUSFS](https://github.com/cyberc3dr/KernelSU) - @cyberc3dr
   - [xxKSU](https://github.com/backslashxx/KernelSU) - @backslashxx
+    - [RexxKSU](https://github.com/RexxSU/KernelSU) - @midori01
   - [SukiSU-Nova](https://github.com/SukiSU-Nova/SukiSU-Nova) - @ShirkNeko
     - [BakaSU](https://github.com/Baka-SU/BakaSU) - @BakaSU Development
       - [ReSukiSU_CI](https://github.com/cctv18/ReSukiSU_CI) - @cctv18

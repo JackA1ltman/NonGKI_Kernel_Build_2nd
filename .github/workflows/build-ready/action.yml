@@ -117,7 +117,7 @@ runs:
           # Function
           KERNELSU_AUTO(){
             if [[ "${{ env.KERNELSU_AUTO_FORK }}" == "xxksu" ]]; then
-                KERNELSU_AUTHOR="backslashxx"
+                KERNELSU_AUTHOR="RexxSU"
                 KERNELSU_NAME="KernelSU"
                 KERNELSU_ORIGIN_BRANCH="master"
                 if [[ "${{ env.SUSFS_ENABLE }}" == "true" ]]; then
