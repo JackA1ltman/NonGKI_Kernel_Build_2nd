@@ -119,12 +119,12 @@ runs:
             if [[ "${{ env.KERNELSU_AUTO_FORK }}" == "xxksu" ]]; then
                 KERNELSU_AUTHOR="RexxSU"
                 KERNELSU_NAME="KernelSU"
-                KERNELSU_ORIGIN_BRANCH="master"
+                KERNELSU_ORIGIN_BRANCH="rebase"
                 if [[ "${{ env.SUSFS_ENABLE }}" == "true" ]]; then
                     echo "[-] ${{ env.KERNELSU_AUTO_FORK }} doesn't support SUSFS! "
                     false
                 else
-                    KERNELSU_BRANCH="master"
+                    KERNELSU_BRANCH="rebase"
                 fi
 
             elif [[ "${{ env.KERNELSU_AUTO_FORK }}" == "rsuntk" ]]; then
