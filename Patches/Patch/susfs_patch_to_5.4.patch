@@ -525,7 +525,7 @@ index fd6caf2..f56142d 100644
  	do_delayed_call(&done);
  	return res;
 diff --git a/fs/namespace.c b/fs/namespace.c
-index 7955b65..c62764f 100644
+index 7955b65..8ea129a 100644
 --- a/fs/namespace.c
 +++ b/fs/namespace.c
 @@ -30,10 +30,21 @@
@@ -713,7 +713,7 @@ index 7955b65..c62764f 100644
 +	// - The hook here is needed as a temp solution to hide sus mnts for zygote_next
 +	//   spawned process since it just inherits the init mount namespace, the solution
 +	//   here is simply return the mount that is not sus.
-+	if (susfs_is_current_proc_umounted_for_zygote_next()) {
++	if (susfs_is_current_proc_umounted()) {
 +		hlist_for_each_entry_rcu(p, head, mnt_hash)
 +			if (p->mnt_id < DEFAULT_KSU_MNT_ID && &p->mnt_parent->mnt == mnt && p->mnt_mountpoint == dentry)
 +				return p;
@@ -854,7 +854,7 @@ index 7955b65..c62764f 100644
 +}
 +#endif // #ifdef CONFIG_KSU_SUSFS
 diff --git a/fs/notify/fdinfo.c b/fs/notify/fdinfo.c
-index 7df9ad4..c7db593 100644
+index 7df9ad4..0dcc6fc 100644
 --- a/fs/notify/fdinfo.c
 +++ b/fs/notify/fdinfo.c
 @@ -13,6 +13,9 @@
@@ -904,11 +904,11 @@ index 7df9ad4..c7db593 100644
  
  #ifdef CONFIG_INOTIFY_USER
  
-+#ifdef CONFIG_KSU_SUSFS_SUS_MOUNT
++#if defined(CONFIG_KSU_SUSFS_SUS_MOUNT) || defined(CONFIG_KSU_SUSFS_SUS_KSTAT)
 +static void inotify_fdinfo(struct seq_file *m, struct fsnotify_mark *mark, struct file *file)
 +#else
  static void inotify_fdinfo(struct seq_file *m, struct fsnotify_mark *mark)
-+#endif
++#endif // #if defined(CONFIG_KSU_SUSFS_SUS_MOUNT) || defined(CONFIG_KSU_SUSFS_SUS_KSTAT)
  {
  	struct inotify_inode_mark *inode_mark;
  	struct inode *inode;
@@ -973,6 +973,18 @@ index 7df9ad4..c7db593 100644
  		seq_printf(m, "inotify wd:%x ino:%lx sdev:%x mask:%x ignored_mask:0 ",
  			   inode_mark->wd, inode->i_ino, inode->i_sb->s_dev,
  			   inotify_mark_user_mask(mark));
+@@ -102,7 +179,11 @@ void inotify_show_fdinfo(struct seq_file *m, struct file *f)
+ 
+ #ifdef CONFIG_FANOTIFY
+ 
++#if defined(CONFIG_KSU_SUSFS_SUS_MOUNT) || defined(CONFIG_KSU_SUSFS_SUS_KSTAT)
++static void fanotify_fdinfo(struct seq_file *m, struct fsnotify_mark *mark, struct file *file)
++#else
+ static void fanotify_fdinfo(struct seq_file *m, struct fsnotify_mark *mark)
++#endif // #if defined(CONFIG_KSU_SUSFS_SUS_MOUNT) || defined(CONFIG_KSU_SUSFS_SUS_KSTAT)
+ {
+ 	unsigned int mflags = 0;
+ 	struct inode *inode;
 diff --git a/fs/proc/base.c b/fs/proc/base.c
 index a7a2428..2c5d6a5 100644
 --- a/fs/proc/base.c
@@ -1053,7 +1065,7 @@ index fa762c5..5c42eb6 100644
  	seq_putc(m, '\n');
  	return 0;
 diff --git a/fs/proc/fd.c b/fs/proc/fd.c
-index 81882a1..b1ab0ea 100644
+index 81882a1..8e0265f 100644
 --- a/fs/proc/fd.c
 +++ b/fs/proc/fd.c
 @@ -12,11 +12,22 @@
@@ -1079,7 +1091,7 @@ index 81882a1..b1ab0ea 100644
  static int seq_show(struct seq_file *m, void *v)
  {
  	struct files_struct *files = NULL;
-@@ -53,10 +64,69 @@ static int seq_show(struct seq_file *m, void *v)
+@@ -53,10 +64,41 @@ static int seq_show(struct seq_file *m, void *v)
  	if (ret)
  		return ret;
  
@@ -1091,10 +1103,9 @@ index 81882a1..b1ab0ea 100644
 +			int mnt_id = real_mount(file->f_path.mnt)->mnt_id;
 +			unsigned long ino = inode->i_ino;
 +			susfs_sus_kstat_spoof_proc_fd_seq_show(&mnt_id, &ino, inode->i_sb->s_dev);
-+			seq_printf(m, "pos:\t%lli\nflags:\t0%o\nmnt_id:\t%i\nino:\t%lu\n",
++			seq_printf(m, "pos:\t%lli\nflags:\t0%o\nmnt_id:\t%i\n",
 +					(long long)file->f_pos, f_flags,
-+					mnt_id,
-+					ino);
++					mnt_id);
 +			goto bypass_orig_flow;
 +		}
 +	}
@@ -1104,39 +1115,12 @@ index 81882a1..b1ab0ea 100644
 +	if (likely(susfs_is_current_proc_umounted())) {
 +		struct mount *mnt = real_mount(file->f_path.mnt);
 +		if (mnt->mnt_id >= DEFAULT_KSU_MNT_ID) {
-+			struct path path;
-+			char *pathname = kmalloc(PAGE_SIZE, GFP_KERNEL);
-+			char *dpath;
-+
-+			if (!pathname) {
-+				goto orig_flow;
-+			}
-+			dpath = d_path(&file->f_path, pathname, PAGE_SIZE);
-+			if (!dpath) {
-+				goto out_kfree;
-+			}
-+			if (kern_path(dpath, 0, &path)) {
-+				goto out_kfree;
-+			}
-+			if (!d_backing_inode(path.dentry)) {
-+				goto out_path_put;
-+			}
-+
-+			seq_printf(m, "pos:\t%lli\nflags:\t0%o\nmnt_id:\t%i\nino:\t%lu\n",
++			seq_printf(m, "pos:\t%lli\nflags:\t0%o\nmnt_id:\t%i\n",
 +					(long long)file->f_pos, f_flags,
-+					susfs_get_non_sus_mnt_id_from_mnt(mnt),
-+					d_backing_inode(path.dentry)->i_ino);
-+			path_put(&path);
-+			kfree(pathname);
++					susfs_get_non_sus_mnt_id_from_mnt(mnt));
 +			goto bypass_orig_flow;
-+out_path_put:
-+			path_put(&path);
-+out_kfree:
-+			kfree(pathname);
-+			goto orig_flow;
 +		}
 +	}
-+orig_flow:
 +#endif // #ifdef CONFIG_KSU_SUSFS_SUS_MOUNT
 +
  	seq_printf(m, "pos:\t%lli\nflags:\t0%o\nmnt_id:\t%i\n",
@@ -1496,10 +1480,10 @@ index 5b8d065..ad858d4 100644
  }
  
 diff --git a/fs/readdir.c b/fs/readdir.c
-index 07a3b5b..f1bcdcf 100644
+index 07a3b5b..8b16905 100644
 --- a/fs/readdir.c
 +++ b/fs/readdir.c
-@@ -20,8 +20,17 @@
+@@ -20,8 +20,16 @@
  #include <linux/syscalls.h>
  #include <linux/unistd.h>
  #include <linux/compat.h>
@@ -1510,14 +1494,13 @@ index 07a3b5b..f1bcdcf 100644
  #include <linux/uaccess.h>
  
 +#ifdef CONFIG_KSU_SUSFS_SUS_PATH
-+#include <linux/susfs_def.h>
 +extern __attribute__((hot)) bool susfs_is_inode_sus_path(struct inode *inode);
 +#endif // #ifdef CONFIG_KSU_SUSFS_SUS_PATH
 +
  #include <asm/unaligned.h>
  
  /*
-@@ -137,6 +146,9 @@ struct old_linux_dirent {
+@@ -137,6 +145,9 @@ struct old_linux_dirent {
  struct readdir_callback {
  	struct dir_context ctx;
  	struct old_linux_dirent __user * dirent;
@@ -1527,7 +1510,7 @@ index 07a3b5b..f1bcdcf 100644
  	int result;
  };
  
-@@ -147,6 +159,9 @@ static int fillonedir(struct dir_context *ctx, const char *name, int namlen,
+@@ -147,6 +158,9 @@ static int fillonedir(struct dir_context *ctx, const char *name, int namlen,
  		container_of(ctx, struct readdir_callback, ctx);
  	struct old_linux_dirent __user * dirent;
  	unsigned long d_ino;
@@ -1537,7 +1520,7 @@ index 07a3b5b..f1bcdcf 100644
  
  	if (buf->result)
  		return -EINVAL;
-@@ -158,6 +173,18 @@ static int fillonedir(struct dir_context *ctx, const char *name, int namlen,
+@@ -158,6 +172,18 @@ static int fillonedir(struct dir_context *ctx, const char *name, int namlen,
  		buf->result = -EOVERFLOW;
  		return -EOVERFLOW;
  	}
@@ -1556,7 +1539,7 @@ index 07a3b5b..f1bcdcf 100644
  	buf->result++;
  	dirent = buf->dirent;
  	if (!access_ok(dirent,
-@@ -189,6 +216,9 @@ SYSCALL_DEFINE3(old_readdir, unsigned int, fd,
+@@ -189,6 +215,9 @@ SYSCALL_DEFINE3(old_readdir, unsigned int, fd,
  	if (!f.file)
  		return -EBADF;
  
@@ -1566,7 +1549,7 @@ index 07a3b5b..f1bcdcf 100644
  	error = iterate_dir(f.file, &buf.ctx);
  	if (buf.result)
  		error = buf.result;
-@@ -213,6 +243,9 @@ struct linux_dirent {
+@@ -213,6 +242,9 @@ struct linux_dirent {
  struct getdents_callback {
  	struct dir_context ctx;
  	struct linux_dirent __user * current_dir;
@@ -1576,7 +1559,7 @@ index 07a3b5b..f1bcdcf 100644
  	int prev_reclen;
  	int count;
  	int error;
-@@ -228,6 +261,9 @@ static int filldir(struct dir_context *ctx, const char *name, int namlen,
+@@ -228,6 +260,9 @@ static int filldir(struct dir_context *ctx, const char *name, int namlen,
  	int reclen = ALIGN(offsetof(struct linux_dirent, d_name) + namlen + 2,
  		sizeof(long));
  	int prev_reclen;
@@ -1586,7 +1569,7 @@ index 07a3b5b..f1bcdcf 100644
  
  	buf->error = verify_dirent_name(name, namlen);
  	if (unlikely(buf->error))
-@@ -243,6 +279,18 @@ static int filldir(struct dir_context *ctx, const char *name, int namlen,
+@@ -243,6 +278,18 @@ static int filldir(struct dir_context *ctx, const char *name, int namlen,
  	prev_reclen = buf->prev_reclen;
  	if (prev_reclen && signal_pending(current))
  		return -EINTR;
@@ -1605,7 +1588,7 @@ index 07a3b5b..f1bcdcf 100644
  	dirent = buf->current_dir;
  	prev = (void __user *) dirent - prev_reclen;
  	if (!user_access_begin(prev, reclen + prev_reclen))
-@@ -285,6 +333,9 @@ SYSCALL_DEFINE3(getdents, unsigned int, fd,
+@@ -285,6 +332,9 @@ SYSCALL_DEFINE3(getdents, unsigned int, fd,
  	if (!f.file)
  		return -EBADF;
  
@@ -1615,7 +1598,7 @@ index 07a3b5b..f1bcdcf 100644
  	error = iterate_dir(f.file, &buf.ctx);
  	if (error >= 0)
  		error = buf.error;
-@@ -304,6 +355,9 @@ SYSCALL_DEFINE3(getdents, unsigned int, fd,
+@@ -304,6 +354,9 @@ SYSCALL_DEFINE3(getdents, unsigned int, fd,
  struct getdents_callback64 {
  	struct dir_context ctx;
  	struct linux_dirent64 __user * current_dir;
@@ -1625,7 +1608,7 @@ index 07a3b5b..f1bcdcf 100644
  	int prev_reclen;
  	int count;
  	int error;
-@@ -318,6 +372,9 @@ static int filldir64(struct dir_context *ctx, const char *name, int namlen,
+@@ -318,6 +371,9 @@ static int filldir64(struct dir_context *ctx, const char *name, int namlen,
  	int reclen = ALIGN(offsetof(struct linux_dirent64, d_name) + namlen + 1,
  		sizeof(u64));
  	int prev_reclen;
@@ -1635,7 +1618,7 @@ index 07a3b5b..f1bcdcf 100644
  
  	buf->error = verify_dirent_name(name, namlen);
  	if (unlikely(buf->error))
-@@ -328,7 +385,20 @@ static int filldir64(struct dir_context *ctx, const char *name, int namlen,
+@@ -328,7 +384,20 @@ static int filldir64(struct dir_context *ctx, const char *name, int namlen,
  	prev_reclen = buf->prev_reclen;
  	if (prev_reclen && signal_pending(current))
  		return -EINTR;
@@ -1656,7 +1639,7 @@ index 07a3b5b..f1bcdcf 100644
  	prev = (void __user *)dirent - prev_reclen;
  	if (!user_access_begin(prev, reclen + prev_reclen))
  		goto efault;
-@@ -371,6 +441,9 @@ int ksys_getdents64(unsigned int fd, struct linux_dirent64 __user *dirent,
+@@ -371,6 +440,9 @@ int ksys_getdents64(unsigned int fd, struct linux_dirent64 __user *dirent,
  	if (!f.file)
  		return -EBADF;
  
@@ -1666,7 +1649,7 @@ index 07a3b5b..f1bcdcf 100644
  	error = iterate_dir(f.file, &buf.ctx);
  	if (error >= 0)
  		error = buf.error;
-@@ -406,6 +479,9 @@ struct compat_old_linux_dirent {
+@@ -406,6 +478,9 @@ struct compat_old_linux_dirent {
  struct compat_readdir_callback {
  	struct dir_context ctx;
  	struct compat_old_linux_dirent __user *dirent;
@@ -1676,7 +1659,7 @@ index 07a3b5b..f1bcdcf 100644
  	int result;
  };
  
-@@ -417,6 +493,9 @@ static int compat_fillonedir(struct dir_context *ctx, const char *name,
+@@ -417,6 +492,9 @@ static int compat_fillonedir(struct dir_context *ctx, const char *name,
  		container_of(ctx, struct compat_readdir_callback, ctx);
  	struct compat_old_linux_dirent __user *dirent;
  	compat_ulong_t d_ino;
@@ -1686,7 +1669,7 @@ index 07a3b5b..f1bcdcf 100644
  
  	if (buf->result)
  		return -EINVAL;
-@@ -428,6 +507,18 @@ static int compat_fillonedir(struct dir_context *ctx, const char *name,
+@@ -428,6 +506,18 @@ static int compat_fillonedir(struct dir_context *ctx, const char *name,
  		buf->result = -EOVERFLOW;
  		return -EOVERFLOW;
  	}
@@ -1705,7 +1688,7 @@ index 07a3b5b..f1bcdcf 100644
  	buf->result++;
  	dirent = buf->dirent;
  	if (!access_ok(dirent,
-@@ -459,6 +550,9 @@ COMPAT_SYSCALL_DEFINE3(old_readdir, unsigned int, fd,
+@@ -459,6 +549,9 @@ COMPAT_SYSCALL_DEFINE3(old_readdir, unsigned int, fd,
  	if (!f.file)
  		return -EBADF;
  
@@ -1715,7 +1698,7 @@ index 07a3b5b..f1bcdcf 100644
  	error = iterate_dir(f.file, &buf.ctx);
  	if (buf.result)
  		error = buf.result;
-@@ -477,6 +571,9 @@ struct compat_linux_dirent {
+@@ -477,6 +570,9 @@ struct compat_linux_dirent {
  struct compat_getdents_callback {
  	struct dir_context ctx;
  	struct compat_linux_dirent __user *current_dir;
@@ -1725,7 +1708,7 @@ index 07a3b5b..f1bcdcf 100644
  	struct compat_linux_dirent __user *previous;
  	int count;
  	int error;
-@@ -491,6 +588,9 @@ static int compat_filldir(struct dir_context *ctx, const char *name, int namlen,
+@@ -491,6 +587,9 @@ static int compat_filldir(struct dir_context *ctx, const char *name, int namlen,
  	compat_ulong_t d_ino;
  	int reclen = ALIGN(offsetof(struct compat_linux_dirent, d_name) +
  		namlen + 2, sizeof(compat_long_t));
@@ -1735,7 +1718,7 @@ index 07a3b5b..f1bcdcf 100644
  
  	buf->error = -EINVAL;	/* only used if we fail.. */
  	if (reclen > buf->count)
-@@ -507,6 +607,18 @@ static int compat_filldir(struct dir_context *ctx, const char *name, int namlen,
+@@ -507,6 +606,18 @@ static int compat_filldir(struct dir_context *ctx, const char *name, int namlen,
  		if (__put_user(offset, &dirent->d_off))
  			goto efault;
  	}
@@ -1754,7 +1737,7 @@ index 07a3b5b..f1bcdcf 100644
  	dirent = buf->current_dir;
  	if (__put_user(d_ino, &dirent->d_ino))
  		goto efault;
-@@ -547,6 +659,9 @@ COMPAT_SYSCALL_DEFINE3(getdents, unsigned int, fd,
+@@ -547,6 +658,9 @@ COMPAT_SYSCALL_DEFINE3(getdents, unsigned int, fd,
  	if (!f.file)
  		return -EBADF;
  
@@ -1765,13 +1748,17 @@ index 07a3b5b..f1bcdcf 100644
  	if (error >= 0)
  		error = buf.error;
 diff --git a/fs/stat.c b/fs/stat.c
-index 298eb77..1c602bf 100644
+index 298eb77..d13a5cb 100644
 --- a/fs/stat.c
 +++ b/fs/stat.c
-@@ -21,6 +21,11 @@
+@@ -21,6 +21,15 @@
  #include <linux/uaccess.h>
  #include <asm/unistd.h>
  
++#ifdef CONFIG_KSU_SUSFS
++#include <linux/susfs_def.h>
++#endif // #ifdef CONFIG_KSU_SUSFS
++
 +#ifdef CONFIG_KSU_SUSFS_SUS_KSTAT
 +extern bool susfs_is_inode_sus_kstat(struct inode *inode, bool *out_is_fuse);
 +extern void susfs_sus_kstat_spoof_generic_fillattr(struct inode *inode, struct kstat *stat, u32 result_mask);
@@ -1780,61 +1767,46 @@ index 298eb77..1c602bf 100644
  /**
   * generic_fillattr - Fill in the basic attributes from the inode struct
   * @inode: Inode to use as the source
-@@ -77,9 +82,53 @@ int vfs_getattr_nosec(const struct path *path, struct kstat *stat,
+@@ -77,12 +86,38 @@ int vfs_getattr_nosec(const struct path *path, struct kstat *stat,
  	if (IS_AUTOMOUNT(inode))
  		stat->attributes |= STATX_ATTR_AUTOMOUNT;
  
 +#ifdef CONFIG_KSU_SUSFS_SUS_KSTAT
-+	if (susfs_is_current_app_uid()) {
-+		bool is_fuse = false;
-+		if (susfs_is_inode_sus_kstat(d_backing_inode(path->dentry), &is_fuse)) {
-+			if (!is_fuse) {
-+				// stat->mnt_id = real_mount(path->mnt)->mnt_id;
-+				// only for 5.10 kernel
-+				stat->result_mask |= STATX_SUS_KSTAT;
-+			}
-+			// stat->mnt_id = real_mount(path->mnt)->mnt_id;
-+			// only for 5.10 kernel
-+			stat->result_mask |= STATX_SUS_KSTAT_FUSE;
-+		}
-+	}
-+#endif // #ifdef CONFIG_KSU_SUSFS_SUS_KSTAT
-+
- 	if (inode->i_op->getattr)
-+#ifdef CONFIG_KSU_SUSFS_SUS_KSTAT
 +	{
-+		int err = inode->i_op->getattr(path, stat, request_mask,
-+					    query_flags);
-+		if (!err) {
-+			if (stat->result_mask & STATX_SUS_KSTAT) {
-+				susfs_sus_kstat_spoof_generic_fillattr(inode, stat, STATX_SUS_KSTAT);
-+				return err;
-+			}
-+			if (stat->result_mask & STATX_SUS_KSTAT_FUSE) {
-+				susfs_sus_kstat_spoof_generic_fillattr(inode, stat, STATX_SUS_KSTAT_FUSE);
-+			return err;
++		u32 sus_result_mask = 0;
++
++		if (susfs_is_current_app_uid()) {
++			bool is_fuse = false;
++			if (susfs_is_inode_sus_kstat(inode, &is_fuse)) {
++				sus_result_mask = is_fuse ? STATX_SUS_KSTAT_FUSE : STATX_SUS_KSTAT;
 +			}
 +		}
-+		return err;
-+	}
-+	if (stat->result_mask & STATX_SUS_KSTAT) {
++
++		if (inode->i_op->getattr) {
++			int err = inode->i_op->getattr(path, stat, request_mask,
++						    query_flags);
++			if (!err && sus_result_mask)
++				susfs_sus_kstat_spoof_generic_fillattr(inode, stat, sus_result_mask);
++			return err;
++		}
++
 +		generic_fillattr(inode, stat);
-+		susfs_sus_kstat_spoof_generic_fillattr(inode, stat, STATX_SUS_KSTAT);
-+		return 0;
-+	}
-+	if (stat->result_mask & STATX_SUS_KSTAT_FUSE) {
-+		generic_fillattr(inode, stat);
-+		susfs_sus_kstat_spoof_generic_fillattr(inode, stat, STATX_SUS_KSTAT_FUSE);
++		if (sus_result_mask)
++			susfs_sus_kstat_spoof_generic_fillattr(inode, stat, sus_result_mask);
 +		return 0;
 +	}
 +#else
+ 	if (inode->i_op->getattr)
  		return inode->i_op->getattr(path, stat, request_mask,
  					    query_flags);
-+#endif // #ifdef CONFIG_KSU_SUSFS_SUS_KSTAT
  
  	generic_fillattr(inode, stat);
  	return 0;
-@@ -165,6 +214,7 @@ EXPORT_SYMBOL(vfs_statx_fd);
++#endif // #ifdef CONFIG_KSU_SUSFS_SUS_KSTAT
+ }
+ EXPORT_SYMBOL(vfs_getattr_nosec);
+ 
+@@ -165,6 +200,7 @@ EXPORT_SYMBOL(vfs_statx_fd);
   *
   * 0 will be returned on success, and a -ve error code if unsuccessful.
   */
@@ -1990,10 +1962,10 @@ index 8edf44a..1f7cfe5 100644
  	 * Always return at least 1 from get_anon_bdev.
 diff --git a/fs/susfs.c b/fs/susfs.c
 new file mode 100644
-index 0000000..cff57fe
+index 0000000..cd24490
 --- /dev/null
 +++ b/fs/susfs.c
-@@ -0,0 +1,2698 @@
+@@ -0,0 +1,2704 @@
 +#include <linux/version.h>
 +#include <linux/cred.h>
 +#include <linux/fs.h>
@@ -2078,6 +2050,8 @@ index 0000000..cff57fe
 +#else
 +#define SUSFS_LOGI(fmt, ...) 
 +#define SUSFS_LOGE(fmt, ...) 
++#define SUSFS_LOGI_RL(fmt, ...) 
++#define SUSFS_LOGE_RL(fmt, ...) 
 +#endif
 +
 +/* selinux hide */
@@ -2907,7 +2881,7 @@ index 0000000..cff57fe
 +	struct susfs_sus_path_uid_filter_bitmap *bitmap;
 +
 +	if (uid >= 90000)
-+		return true;
++		return false;
 +
 +	if (uid < SUSFS_UID_FILTER_MIN_UID ||
 +		uid > SUSFS_UID_FILTER_MAX_UID)
@@ -4562,8 +4536,9 @@ index 0000000..cff57fe
 + */
 +static SUSFS_DECL_FSNOTIFY_OPS(susfs_handle_sdcard_inode_event)
 +{
-+	if (!file_name || strlen((const char *)file_name) != 7 ||
-+	    memcmp(file_name, "Android", 7))
++	if (!file_name || !susfs_fname_arg(file_name) ||
++	    susfs_fname_len(file_name) != 7 ||
++	    memcmp(susfs_fname_arg(file_name), "Android", 7))
 +		return 0;
 +
 +	if (test_and_set_bit(0, &sdcard_cleanup_scheduled))
@@ -4575,20 +4550,23 @@ index 0000000..cff57fe
 +	return 0;
 +}
 +
-+static const struct fsnotify_ops fsnotify_ops = {
-+#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 9, 0)
-+	.handle_inode_event = susfs_handle_sdcard_inode_event,
-+#else
-+	.handle_event = susfs_handle_sdcard_inode_event,
-+#endif
-+};
-+
 +static void __maybe_unused m_free(struct fsnotify_mark *m)
 +{
 +	if (m) {
 +		kfree(m);
 +	}
 +}
++
++static const struct fsnotify_ops fsnotify_ops = {
++#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 9, 0)
++	.handle_inode_event = susfs_handle_sdcard_inode_event,
++#else
++	.handle_event = susfs_handle_sdcard_inode_event,
++#endif
++#if LINUX_VERSION_CODE >= KERNEL_VERSION(4, 12, 0)
++	.free_mark = m_free,
++#endif
++};
 +
 +static int add_mark_on_inode(struct inode *inode, u32 mask,
 +								struct fsnotify_mark **out)
@@ -4961,7 +4939,7 @@ index 0000000..a58550d
 +#endif
 diff --git a/include/linux/susfs_def.h b/include/linux/susfs_def.h
 new file mode 100644
-index 0000000..bcf7c28
+index 0000000..874220d
 --- /dev/null
 +++ b/include/linux/susfs_def.h
 @@ -0,0 +1,231 @@
@@ -5100,7 +5078,7 @@ index 0000000..bcf7c28
 +#define susfs_fname_arg(f) ((f)->name)
 +#else
 +typedef const unsigned char *susfs_fname_t;
-+#define susfs_fname_len(f) (strlen(f))
++#define susfs_fname_len(f) (strlen((const char *)(f)))
 +#define susfs_fname_arg(f) (f)
 +#endif
 +
@@ -5343,7 +5321,7 @@ index 37e14b0..9202285 100644
  				gup_flags, &page, &vma, NULL);
  		if (ret <= 0) {
 diff --git a/security/selinux/avc.c b/security/selinux/avc.c
-index 7e1e6bc..7b5c6a6 100644
+index 7e1e6bc..8cc937d 100644
 --- a/security/selinux/avc.c
 +++ b/security/selinux/avc.c
 @@ -693,6 +693,11 @@ static void avc_audit_pre_callback(struct audit_buffer *ab, void *a)
@@ -5358,7 +5336,7 @@ index 7e1e6bc..7b5c6a6 100644
  
  /**
   * avc_audit_post_callback - SELinux specific information
-@@ -719,6 +724,19 @@ static void avc_audit_post_callback(struct audit_buffer *ab, void *a)
+@@ -719,6 +724,21 @@ static void avc_audit_post_callback(struct audit_buffer *ab, void *a)
  
  	rc = security_sid_to_context(sad->state, sad->tsid, &scontext,
  				     &scontext_len);
@@ -5368,8 +5346,10 @@ index 7e1e6bc..7b5c6a6 100644
 +		if (unlikely(sad->tsid == susfs_ksu_sid)) {
 +			if (rc)
 +				audit_log_format(ab, " tsid=%d", susfs_priv_app_sid);
-+			else
++			else {
 +				audit_log_format(ab, " tcontext=%s", "u:r:priv_app:s0:c512,c768");
++				kfree(scontext);
++			}
 +			goto bypass_orig_flow;
 +		}
 +	}
@@ -5378,7 +5358,7 @@ index 7e1e6bc..7b5c6a6 100644
  	if (rc)
  		audit_log_format(ab, " tsid=%d", sad->tsid);
  	else {
-@@ -726,6 +744,9 @@ static void avc_audit_post_callback(struct audit_buffer *ab, void *a)
+@@ -726,6 +746,9 @@ static void avc_audit_post_callback(struct audit_buffer *ab, void *a)
  		kfree(scontext);
  	}
  
