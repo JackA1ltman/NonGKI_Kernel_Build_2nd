@@ -1,5 +1,5 @@
 diff --git a/block/ioprio.c b/block/ioprio.c
-index 284bdfa..db542b7 100644
+index 284bdfa3..db542b76 100644
 --- a/block/ioprio.c
 +++ b/block/ioprio.c
 @@ -58,6 +58,10 @@ int set_task_ioprio(struct task_struct *task, int ioprio)
@@ -46,7 +46,7 @@ index 284bdfa..db542b7 100644
  			if (!user)
  				break;
 diff --git a/fs/Makefile b/fs/Makefile
-index 969caba..49ef446 100644
+index 969caba6..49ef4463 100644
 --- a/fs/Makefile
 +++ b/fs/Makefile
 @@ -13,6 +13,13 @@ obj-y :=	open.o read_write.o file_table.o super.o \
@@ -64,7 +64,7 @@ index 969caba..49ef446 100644
  obj-y +=	buffer.o block_dev.o direct-io.o mpage.o
  else
 diff --git a/fs/compat.c b/fs/compat.c
-index 6fd272d..c0fe9fb 100644
+index 6fd272d4..c0fe9fb4 100644
 --- a/fs/compat.c
 +++ b/fs/compat.c
 @@ -43,6 +43,10 @@
@@ -226,7 +226,7 @@ index 6fd272d..c0fe9fb 100644
  	if (error >= 0)
  		error = buf.error;
 diff --git a/fs/namei.c b/fs/namei.c
-index 9ec0013..76c7df4 100644
+index 9ec00139..a2e7244b 100644
 --- a/fs/namei.c
 +++ b/fs/namei.c
 @@ -37,6 +37,9 @@
@@ -545,7 +545,7 @@ index 9ec0013..76c7df4 100644
  	const char *s;
  	struct file *file;
  	int opened = 0;
-@@ -3505,12 +3673,55 @@ static struct file *path_openat(struct nameidata *nd,
+@@ -3505,12 +3673,68 @@ static struct file *path_openat(struct nameidata *nd,
  			break;
  		}
  	}
@@ -556,7 +556,20 @@ index 9ec0013..76c7df4 100644
 +			fake_filename = susfs_open_redirect_spoof_do_sys_openat(nd->path.dentry->d_inode);
 +			if (fake_filename && !IS_ERR(fake_filename)) {
 +				const char *new_s = NULL;
++				struct file *new_file;
++
 +				terminate_walk(nd);
++				new_file = get_empty_filp();
++				if (IS_ERR(new_file)) {
++					fput(file);
++					putname(fake_filename);
++					return new_file;
++				}
++				new_file->f_flags = op->open_flag;
++				fput(file);
++				file = new_file;
++				opened = 0;
++
 +				restore_nameidata();
 +				set_nameidata(nd, old_dfd, fake_filename);
 +				new_s = path_init(nd, flags);
@@ -601,7 +614,7 @@ index 9ec0013..76c7df4 100644
  	if (unlikely(error)) {
  		if (error == -EOPENSTALE) {
  			if (flags & LOOKUP_RCU)
-@@ -4728,6 +4939,10 @@ out:
+@@ -4728,6 +4952,10 @@ out:
  }
  EXPORT_SYMBOL(readlink_copy);
  
@@ -612,14 +625,23 @@ index 9ec0013..76c7df4 100644
  /*
   * A helper for ->readlink().  This should be used *ONLY* for symlinks that
   * have ->follow_link() touching nd only in nd_set_link().  Using (or not
-@@ -4745,6 +4960,16 @@ int generic_readlink(struct dentry *dentry, char __user *buffer, int buflen)
+@@ -4735,7 +4963,7 @@ EXPORT_SYMBOL(readlink_copy);
+  */
+ int generic_readlink(struct dentry *dentry, char __user *buffer, int buflen)
+ {
+-	void *cookie;
++	void *cookie = NULL;
+ 	struct inode *inode = d_inode(dentry);
+ 	const char *link = inode->i_link;
+ 	int res;
+@@ -4745,6 +4973,16 @@ int generic_readlink(struct dentry *dentry, char __user *buffer, int buflen)
  		if (IS_ERR(link))
  			return PTR_ERR(link);
  	}
 +#ifdef CONFIG_KSU_SUSFS_OPEN_REDIRECT
 +	if (SUSFS_IS_INODE_OPEN_REDIRECT(inode)) {
 +		res = susfs_open_redirect_spoof_vfs_readlink(inode, buffer, buflen);
-+		if (!res) {
++		if (res != -ENOENT) {
 +			if (inode->i_op->put_link)
 +				inode->i_op->put_link(inode, cookie);
 +			return res;
@@ -630,7 +652,7 @@ index 9ec0013..76c7df4 100644
  	if (inode->i_op->put_link)
  		inode->i_op->put_link(inode, cookie);
 diff --git a/fs/namespace.c b/fs/namespace.c
-index 6f9a6be..f36078e 100644
+index 6f9a6bee..f36078e9 100644
 --- a/fs/namespace.c
 +++ b/fs/namespace.c
 @@ -24,9 +24,20 @@
@@ -1015,7 +1037,7 @@ index 6f9a6be..f36078e 100644
 +#endif // #ifdef CONFIG_KSU_SUSFS
 +
 diff --git a/fs/notify/fdinfo.c b/fs/notify/fdinfo.c
-index fd98e51..f17b135 100644
+index fd98e510..03f83ab3 100644
 --- a/fs/notify/fdinfo.c
 +++ b/fs/notify/fdinfo.c
 @@ -12,6 +12,9 @@
@@ -1105,7 +1127,7 @@ index fd98e51..f17b135 100644
 +					goto orig_flow;
 +				}
 +				dpath = d_path(&file->f_path, pathname, PAGE_SIZE);
-+				if (!dpath) {
++				if (IS_ERR_OR_NULL(dpath)) {
 +					goto out_kfree;
 +				}
 +				if (kern_path(dpath, 0, &path)) {
@@ -1147,7 +1169,7 @@ index fd98e51..f17b135 100644
  	unsigned int mflags = 0;
  	struct inode *inode;
 diff --git a/fs/proc/base.c b/fs/proc/base.c
-index c7402cb..9b3517d 100644
+index c7402cb7..9b3517df 100644
 --- a/fs/proc/base.c
 +++ b/fs/proc/base.c
 @@ -88,6 +88,9 @@
@@ -1201,7 +1223,7 @@ index c7402cb..9b3517d 100644
  				continue;
  
 diff --git a/fs/proc/cmdline.c b/fs/proc/cmdline.c
-index cbd82df..a58cef8 100644
+index cbd82dff..a58cef84 100644
 --- a/fs/proc/cmdline.c
 +++ b/fs/proc/cmdline.c
 @@ -3,8 +3,20 @@
@@ -1226,7 +1248,7 @@ index cbd82df..a58cef8 100644
  	return 0;
  }
 diff --git a/fs/proc/fd.c b/fs/proc/fd.c
-index 3c2a915..767f1ea 100644
+index 3c2a915c..767f1eac 100644
 --- a/fs/proc/fd.c
 +++ b/fs/proc/fd.c
 @@ -11,11 +11,22 @@
@@ -1295,7 +1317,7 @@ index 3c2a915..767f1ea 100644
  	if (seq_has_overflowed(m))
  		goto out;
 diff --git a/fs/proc/task_mmu.c b/fs/proc/task_mmu.c
-index c3faa39..c544e27 100644
+index c3faa39c..c544e271 100644
 --- a/fs/proc/task_mmu.c
 +++ b/fs/proc/task_mmu.c
 @@ -16,6 +16,9 @@
@@ -1427,7 +1449,7 @@ index c3faa39..c544e27 100644
  		start_vaddr = end;
  
 diff --git a/fs/proc_namespace.c b/fs/proc_namespace.c
-index 961e597..81d2d87 100644
+index 961e597a..81d2d878 100644
 --- a/fs/proc_namespace.c
 +++ b/fs/proc_namespace.c
 @@ -11,10 +11,18 @@
@@ -1649,7 +1671,7 @@ index 961e597..81d2d87 100644
  }
  
 diff --git a/fs/readdir.c b/fs/readdir.c
-index 3494d7a..3124f75 100644
+index 3494d7a8..3124f754 100644
 --- a/fs/readdir.c
 +++ b/fs/readdir.c
 @@ -17,8 +17,16 @@
@@ -1817,10 +1839,10 @@ index 3494d7a..3124f75 100644
  	if (error >= 0)
  		error = buf.error;
 diff --git a/fs/stat.c b/fs/stat.c
-index 004dd77..1cf930e 100644
+index 004dd77c..915cc93b 100644
 --- a/fs/stat.c
 +++ b/fs/stat.c
-@@ -18,6 +18,15 @@
+@@ -18,6 +18,18 @@
  #include <asm/uaccess.h>
  #include <asm/unistd.h>
  
@@ -1832,11 +1854,14 @@ index 004dd77..1cf930e 100644
 +extern bool susfs_is_inode_sus_kstat(struct inode *inode, bool *out_is_fuse);
 +extern void susfs_sus_kstat_spoof_generic_fillattr(struct inode *inode, struct kstat *stat, u32 result_mask);
 +#endif // #ifdef CONFIG_KSU_SUSFS_SUS_KSTAT
++#ifdef CONFIG_KSU_SUSFS_OPEN_REDIRECT
++extern int susfs_open_redirect_spoof_vfs_readlink(struct inode *inode, char __user *buffer, int buflen);
++#endif // #ifdef CONFIG_KSU_SUSFS_OPEN_REDIRECT
 +
  void generic_fillattr(struct inode *inode, struct kstat *stat)
  {
  	stat->dev = inode->i_sb->s_dev;
-@@ -52,11 +61,44 @@ EXPORT_SYMBOL(generic_fillattr);
+@@ -52,11 +64,44 @@ EXPORT_SYMBOL(generic_fillattr);
  int vfs_getattr_nosec(struct path *path, struct kstat *stat)
  {
  	struct inode *inode = d_backing_inode(path->dentry);
@@ -1844,14 +1869,14 @@ index 004dd77..1cf930e 100644
 +	u32 result_mask = 0;
 +	bool is_fuse = false;
 +#endif
- 
++
 +#ifdef CONFIG_KSU_SUSFS_SUS_KSTAT
 +	if (susfs_is_current_app_uid() &&
 +	    susfs_is_inode_sus_kstat(inode, &is_fuse))
 +		result_mask = is_fuse ? STATX_SUS_KSTAT_FUSE :
 +			STATX_SUS_KSTAT;
 +#endif
-+
+ 
 +#ifdef CONFIG_KSU_SUSFS_SUS_KSTAT
 +	if (inode->i_op->getattr) {
 +#else
@@ -1881,8 +1906,29 @@ index 004dd77..1cf930e 100644
  	return 0;
  }
  
+@@ -333,10 +378,20 @@ retry:
+ 			error = security_inode_readlink(path.dentry);
+ 			if (!error) {
+ 				touch_atime(&path);
++#ifdef CONFIG_KSU_SUSFS_OPEN_REDIRECT
++				if (SUSFS_IS_INODE_OPEN_REDIRECT(inode)) {
++					error = susfs_open_redirect_spoof_vfs_readlink(inode, buf, bufsiz);
++					if (error != -ENOENT)
++						goto out_readlink_put;
++				}
++#endif // #ifdef CONFIG_KSU_SUSFS_OPEN_REDIRECT
+ 				error = inode->i_op->readlink(path.dentry,
+ 							      buf, bufsiz);
+ 			}
+ 		}
++#ifdef CONFIG_KSU_SUSFS_OPEN_REDIRECT
++out_readlink_put:
++#endif // #ifdef CONFIG_KSU_SUSFS_OPEN_REDIRECT
+ 		path_put(&path);
+ 		if (retry_estale(error, lookup_flags)) {
+ 			lookup_flags |= LOOKUP_REVAL;
 diff --git a/fs/statfs.c b/fs/statfs.c
-index 083dc0a..b59b646 100644
+index 083dc0ac..b59b6466 100644
 --- a/fs/statfs.c
 +++ b/fs/statfs.c
 @@ -7,6 +7,9 @@
@@ -1982,7 +2028,7 @@ index 083dc0a..b59b646 100644
  	error = statfs_by_dentry(path->dentry, buf);
  	if (!error)
 diff --git a/fs/super.c b/fs/super.c
-index 55cd884..d4f02da 100644
+index 55cd8843..d4f02da4 100644
 --- a/fs/super.c
 +++ b/fs/super.c
 @@ -34,8 +34,16 @@
@@ -2038,10 +2084,10 @@ index 55cd884..d4f02da 100644
  		return -ENOMEM;
 diff --git a/fs/susfs.c b/fs/susfs.c
 new file mode 100644
-index 0000000..3435dd9
+index 00000000..70b2239e
 --- /dev/null
 +++ b/fs/susfs.c
-@@ -0,0 +1,2705 @@
+@@ -0,0 +1,2699 @@
 +#include <linux/version.h>
 +#include <linux/cred.h>
 +#include <linux/fs.h>
@@ -2106,13 +2152,14 @@ index 0000000..3435dd9
 +#if LINUX_VERSION_CODE < KERNEL_VERSION(4, 12, 0)
 +static inline void *susfs_kvmalloc(size_t size, gfp_t flags)
 +{
++	gfp_t kmalloc_flags = flags;
 +	void *p;
 +
-+	p = kmalloc(size, flags);
++	if (size > PAGE_SIZE)
++		kmalloc_flags |= __GFP_NOWARN | __GFP_NORETRY;
++	p = kmalloc(size, kmalloc_flags);
 +	if (!p)
-+		p = vmalloc(size);
-+	if (p && (flags & __GFP_ZERO))
-+		memset(p, 0, size);
++		p = (flags & __GFP_ZERO) ? vzalloc(size) : vmalloc(size);
 +	return p;
 +}
 +#endif
@@ -3824,20 +3871,13 @@ index 0000000..3435dd9
 +		if (entry->reversed_lookup_only &&
 +			entry->target_dev == inode->i_sb->s_dev)
 +		{
++			int len;
++
 +			SUSFS_LOGI("spoof path '%s' to '%s'\n",
 +					entry->info.target_pathname, entry->info.redirected_pathname);
-+			if (strlen(entry->info.redirected_pathname) >= buflen) {
-+				SUSFS_LOGE("buflen not big enough\n");
-+				srcu_read_unlock(&susfs_srcu_open_redirect, srcu_idx);
-+				return -ENAMETOOLONG;
-+			}
-+			if (copy_to_user(buffer, entry->info.redirected_pathname, strlen(entry->info.redirected_pathname))) {
-+				SUSFS_LOGE("copy_to_user() failed\n");
-+				srcu_read_unlock(&susfs_srcu_open_redirect, srcu_idx);
-+				return -EFAULT;
-+			}
++			len = readlink_copy(buffer, buflen, entry->info.redirected_pathname);
 +			srcu_read_unlock(&susfs_srcu_open_redirect, srcu_idx);
-+			return 0;
++			return len;
 +		}
 +	}
 +	srcu_read_unlock(&susfs_srcu_open_redirect, srcu_idx);
@@ -4749,7 +4789,7 @@ index 0000000..3435dd9
 +
 diff --git a/include/linux/susfs.h b/include/linux/susfs.h
 new file mode 100644
-index 0000000..a58550d
+index 00000000..a58550de
 --- /dev/null
 +++ b/include/linux/susfs.h
 @@ -0,0 +1,261 @@
@@ -5016,10 +5056,10 @@ index 0000000..a58550d
 +#endif
 diff --git a/include/linux/susfs_def.h b/include/linux/susfs_def.h
 new file mode 100644
-index 0000000..9074476
+index 00000000..f4dd686b
 --- /dev/null
 +++ b/include/linux/susfs_def.h
-@@ -0,0 +1,231 @@
+@@ -0,0 +1,229 @@
 +#ifndef KSU_SUSFS_DEF_H
 +#define KSU_SUSFS_DEF_H
 +
@@ -5028,9 +5068,7 @@ index 0000000..9074476
 +#include <linux/bitmap.h>
 +#include <linux/string.h>
 +#include <linux/version.h> // We need check kernel version.
-+#if LINUX_VERSION_CODE >= KERNEL_VERSION(4, 12, 0)
 +#include <linux/cred.h>
-+#endif
 +
 +#if LINUX_VERSION_CODE < KERNEL_VERSION(4, 7, 0)
 +#define d_in_lookup(dentry) (0)
@@ -5252,7 +5290,7 @@ index 0000000..9074476
 +		susfs_is_current_proc_umounted_app()
 +#endif // #ifndef KSU_SUSFS_DEF_H
 diff --git a/kernel/kallsyms.c b/kernel/kallsyms.c
-index 5c5987f..4b1a608 100644
+index 5c5987f1..4b1a6081 100644
 --- a/kernel/kallsyms.c
 +++ b/kernel/kallsyms.c
 @@ -24,6 +24,9 @@
@@ -5304,7 +5342,7 @@ index 5c5987f..4b1a608 100644
  }
  
 diff --git a/kernel/sys.c b/kernel/sys.c
-index 25cf2aa..13dde78 100644
+index 25cf2aa7..13dde780 100644
 --- a/kernel/sys.c
 +++ b/kernel/sys.c
 @@ -176,6 +176,10 @@ out:
@@ -5362,7 +5400,7 @@ index 25cf2aa..13dde78 100644
  	if (copy_to_user(name, &tmp, sizeof(tmp)))
  		return -EFAULT;
 diff --git a/mm/memory.c b/mm/memory.c
-index 0c69908..9d0b82a 100644
+index 0c69908d..9d0b82a0 100644
 --- a/mm/memory.c
 +++ b/mm/memory.c
 @@ -70,6 +70,10 @@
@@ -5398,7 +5436,7 @@ index 0c69908..9d0b82a 100644
  				gup_flags, &page, &vma);
  		if (ret <= 0) {
 diff --git a/security/selinux/avc.c b/security/selinux/avc.c
-index a16c72c..fd4b10e 100644
+index a16c72c2..fd4b10e7 100644
 --- a/security/selinux/avc.c
 +++ b/security/selinux/avc.c
 @@ -136,6 +136,11 @@ static void avc_dump_av(struct audit_buffer *ab, u16 tclass, u32 av)
