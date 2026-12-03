@@ -18,7 +18,7 @@
 | Xiaomi Redmi K20 Pro | All | raphael | [4.14/Laulan56/sm8150](https://github.com/Laulan56/android_kernel_xiaomi_sm8150) | MIUI 12.5 | 11 | AnyKernel3 | BakaSU | ✅ | Inline | ❌ | ❌ | ❌ | ❌ | ❌ | Stable |  
 | Xiaomi Redmi K30 Ultra | All | cezanne | [4.14/HuaLiMao-AQ/AOSP](https://github.com/HuaLiMao-AQ/android_kernel_xiaomi_mt6873) | AOSP Based | 14 | AnyKernel3 | BakaSU | ✅ | Inline | ❌ | ✅ | ✅ | ❌ | ❌ | Stable |  
 | Xiaomi Redmi Note 7 | CN | lavender | [4.19/pix106/southwest](https://github.com/pix106/android_kernel_xiaomi_southwest-4.19) | AOSP Based | 15 | AnyKernel3 | BakaSU | ✅ | Inline | ❌ | ❌ | ❌ | ❌ | ❌ | Stable |  
-| Xiaomi Redmi Note 11 Pro 5G | INT | veux | [5.4/dereference23/eplus](https://github.com/dereference23/kernel_xiaomi_sm6375) | AOSP Based | 16 | AnyKernel3 | BakaSU | ✅ | Inline | ❌ | ❌ | ❌ | ❌ | ❌ | Stable |  
+| Xiaomi Redmi Note 11 Pro 5G | INT | veux | [5.4/frost-testzone/kernel_xiaomi_sm6375](https://github.com/frost-testzone/kernel_xiaomi_sm6375) | AOSP Based | 16 | AnyKernel3 | BakaSU | ✅ | Inline | ❌ | ❌ | ❌ | ✅ | ❌ | Stable |  
 
 **English**:  
 - The Google Pixel 3a AnyKernel3 build is intended to support both the Pixel 3a and Pixel 3a XL.

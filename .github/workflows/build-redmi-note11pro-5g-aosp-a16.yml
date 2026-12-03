@@ -1,4 +1,4 @@
-name: Build Xiaomi Redmi Note 11 Pro 5G (AOSP Based A16)
+name: Build Xiaomi Redmi Note 11 Pro 5G (AOSP Based A16) BakaSU
 
 on:
   workflow_call:
@@ -10,13 +10,20 @@ env:
   DEVICE_CODENAME : "veux"
 
   CUSTOM_CMDS : "CLANG_TRIPLE=aarch64-linux-gnu-"
-  EXTRA_CMDS : "LD=ld.lld"
+  # CROSS_COMPILE from the Android GCC toolchain makes this 5.4 kbuild pass
+  # --target=aarch64-linux-android to clang. On that target clang ignores
+  # -mstack-protector-guard=sysreg and emits global __stack_chk_guard refs,
+  # but CONFIG_STACKPROTECTOR_PER_TASK=y omits the global definition ->
+  # vmlinux link fails. Override the target to aarch64-linux-gnu (the same
+  # target used by the working local build) via KCFLAGS, which is appended
+  # after CLANG_FLAGS in KBUILD_CFLAGS.
+  EXTRA_CMDS : "LD=ld.lld KCFLAGS=--target=aarch64-linux-gnu"
 
-  KERNEL_SOURCE : "https://github.com/dereference23/kernel_xiaomi_sm6375.git"
+  KERNEL_SOURCE : "https://github.com/frost-testzone/kernel_xiaomi_sm6375.git"
   KERNEL_BRANCH : "main"
 
-  CLANG_SOURCE : "https://github.com/LineageOS/android_prebuilts_clang_kernel_linux-x86_clang-r416183b.git"
-  CLANG_BRANCH : "lineage-20.0"
+  CLANG_SOURCE : "https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86/+archive/refs/heads/mirror-goog-main-llvm-toolchain-source/clang-r614150.tar.gz"
+  CLANG_BRANCH : ""
 
   GCC_GNU : false
   GCC_64_SOURCE : "https://android.googlesource.com/platform/prebuilts/gcc/linux-x86/aarch64/aarch64-linux-android-4.9.git"
@@ -55,20 +62,23 @@ env:
   PACK_KMODULES: "false" # if u want pack kernel modules (.ko) into AnyKernel3.
 
   KERNELSU_METHOD: "shell" # shell, manual and only.
+  KERNELSU_SUS_PATCH: "false" # if u need manual susfs patch to kernelsu.
 
   PATCHES_SOURCE: "JackA1ltman/NonGKI_Kernel_Patches" # [your_name]/[your_patch] -> gooder123/NonGKI_Patcher
   PATCHES_BRANCH: "mi_kernel" # [your_branch] -> main
 
-  SUSFS_FOLDER_FIXED: "redmi_note11pro_5g_aosp_a16" # Fill in your patch prefix directory here. Leave it blank if there isn't one. -> your_folder
-  SUSFS_PATCH_FIXED: "susfs_fixed_eplus" # Fill in your patches here. If there are multiple patches, please separate them with a comma. Leave it blank if there isn't one. -> patch1,patch2
+  SUSFS_FOLDER_FIXED: "" # Leave blank - the midori SUSFS pipeline applies patches directly (patch-susfs/action.yml).
+  SUSFS_PATCH_FIXED: "midori_susfs_fix" # midori SUSFS fix patch (applied automatically by patch-susfs/action.yml).
 
   REKERNEL_ENABLE: "false" # if u need Re:Kernel.
   DROIDSPACES_ENABLE: "false" # if u need Droidspaces or LXC/Docker.
-  NOMOUNT_ENABLE: "false" # if u need NoMount.
+  NOMOUNT_ENABLE: "true" # if u need NoMount.
   FGETPRIORITY_ENABLE: "false" #if u need hide getpriority.
   VPNHIDE_ENABLE: "false" #if u need hide vpn status.
 
-  HOOK_METHOD: "syscall" # Manual hook method ->  syscall.
+  HOOK_METHOD: "inline" # de-inline SUSFS via CONFIG_KSU_HACK_ARM64_BRANCH_LINK (branch-link hijack), not syscall table.
+
+  KERNEL_PATCH: "false" # If your kernel version is <= 4.9, you have the option of enabling the patch to patch the kernel_write and kernel_read functions.
 
   KPM_ENABLE: "false" # Anyone devices.
   KPM_INLINE: "false" # Only use it for SukiSU-Ultra.
@@ -91,7 +101,7 @@ env:
 
 jobs:
   build-kernel:
-    name: Xiaomi Redmi Note 11 Pro 5G (AOSP Based A16)
+    name: Xiaomi Redmi Note 11 Pro 5G (AOSP Based A16) BakaSU
     runs-on: ubuntu-24.04 # u can changed to ubuntu 22.04, and need container set ubuntu-24.04
     # container: archlinux/archlinux:latest # if u need use arch linux -> archlinux/archlinux:latest or ubuntu 20.04 -> ubuntu:focal
     env:
@@ -123,6 +133,42 @@ jobs:
           # enable CONFIG_TMPFS_XATTR
 
           echo "CONFIG_TMPFS_XATTR=y" >> ./arch/${{ env.KERNEL_ARCH }}/configs/${{ env.DEFCONFIG_NAME }}
+
+          # vmlinux link fix (clang-r614150 / full LTO):
+          #   ld.lld: error: undefined symbol: __stack_chk_guard
+          # Full LTO drops the arm64 per-task stack-protector guard settings,
+          # while ThinLTO keeps them (and is the known-good local build path).
+          sed -i '/^# CONFIG_THINLTO is not set$/d' ./arch/${{ env.KERNEL_ARCH }}/configs/${{ env.DEFCONFIG_NAME }}
+          echo "CONFIG_THINLTO=y" >> ./arch/${{ env.KERNEL_ARCH }}/configs/${{ env.DEFCONFIG_NAME }}
+
+      - name: 🩹 Patch inode_doinit_with_dentry (BakaSU)
+        run: |
+          cd $GITHUB_WORKSPACE/device_kernel
+          # Fix: Remove static from inode_doinit_with_dentry forward declaration
+          # Required by BakaSU for selinux_hide_auto.c to access this symbol
+          # Ref: https://bakasu.org/guide/manual-integrate#inode_doinit_with_dentry-required
+          sed -i 's/^static int inode_doinit_with_dentry(/int inode_doinit_with_dentry(/' security/selinux/hooks.c
+          echo "[+] Patched inode_doinit_with_dentry (removed static)"
+
+      - name: 📚 Install UAPI Headers (BakaSU preinit)
+        run: |
+          cd $GITHUB_WORKSPACE/device_kernel
+
+          # BakaSU's preinit_runner.mk needs $(objtree)/usr/include/linux/unistd.h.
+          # Installing it up-front avoids its nested `make -C $(srctree) O=$(objtree)`
+          # call, which resolves srctree to `..` and fails on `find ../techpack`.
+          #
+          # IMPORTANT: always pass O=out here. Without it objtree == srctree and
+          # the "headers" target creates arch/arm64/include/generated in the
+          # source tree, which later makes the O=out build abort with
+          # "*** The source tree is not clean, please run 'make ARCH=arm64 mrproper'".
+          if [[ -f out/usr/include/linux/unistd.h ]]; then
+            echo "[+] UAPI headers already installed, Skipped."
+          else
+            make -s O=out ARCH=${{ env.KERNEL_ARCH }} headers_install INSTALL_HDR_PATH="$PWD/out/usr"
+            test -f out/usr/include/linux/unistd.h
+            echo "[+] UAPI headers installed to out/usr/include."
+          fi
 
       - name: 🧰 Patch Kernel of Re:Kernel
         uses: ./.github/workflows/patch-rekernel
