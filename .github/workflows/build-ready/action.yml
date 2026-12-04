@@ -1,350 +1,289 @@
 name: 'Preparation for the official start of the compilation steps.'
+description: 'Clones the kernel source, configures packing tools and defconfig, and sets up KernelSU/KPM.'
 
 runs:
   using: 'composite'
   steps:
-      - name: Get Kernel
-        shell: bash
-        run: |
-          cd $GITHUB_WORKSPACE
+    - name: Get Kernel
+      shell: bash
+      run: |
+        set -euo pipefail
+        cd "$GITHUB_WORKSPACE"
 
-          echo "::group::[+] Starting git clone kernel source code..."
-          git clone --recursive "${{ env.KERNEL_SOURCE }}" -b "${{ env.KERNEL_BRANCH }}" device_kernel --depth=1
+        echo "::group::[+] Starting git clone kernel source code..."
+        git clone --recursive "$KERNEL_SOURCE" -b "$KERNEL_BRANCH" device_kernel --depth=1
+        echo "::endgroup::"
+        echo "[+] Kernel source code is cloned."
 
-          if [[ -f "device_kernel/.gitmodules" ]]; then
-            cd device_kernel
-            git submodule init
-            git submodule update
-            cd ../
-            echo "[+] Detected GitModules."
+        # Get Kernel Version (VERSION.PATCHLEVEL)
+        KERNEL_VERSION=$(head -n 3 device_kernel/Makefile | grep -E '^(VERSION|PATCHLEVEL)' | awk '{print $3}' | paste -sd '.')
+        FIRST_VERSION=$(echo "$KERNEL_VERSION" | cut -d '.' -f 1)
+        SECOND_VERSION=$(echo "$KERNEL_VERSION" | cut -d '.' -f 2)
 
-          fi
-          echo "::endgroup::"
-          echo "[+] Kernel source code is cloned."
+        {
+          echo "KERNEL_VERSION=${KERNEL_VERSION}"
+          echo "FIRST_VERSION=${FIRST_VERSION}"
+          echo "SECOND_VERSION=${SECOND_VERSION}"
+        } >> "$GITHUB_ENV"
 
-          # Get Kernel Version
+    - name: Get Kernel Arch
+      shell: bash
+      working-directory: device_kernel
+      run: |
+        set -euo pipefail
+        if [[ -d "arch/arm64/configs" ]]; then
+          echo "KERNEL_ARCH=arm64" >> "$GITHUB_ENV"
+        else
+          echo "::error::Non-ARM64 devices are not supported!"
+          exit 1
+        fi
 
-          KERNEL_VERSION=$(head -n 3 $GITHUB_WORKSPACE/device_kernel/Makefile | grep -E 'VERSION|PATCHLEVEL' | awk '{print $3}' | paste -sd '.')
-          echo "KERNEL_VERSION=$(head -n 3 device_kernel/Makefile | grep -E 'VERSION|PATCHLEVEL' | awk '{print $3}' | paste -sd '.')" >> $GITHUB_ENV
-          echo "FIRST_VERSION=$(echo "$KERNEL_VERSION" | awk -F '.' '{print $1}')" >> $GITHUB_ENV
-          echo "SECOND_VERSION=$(echo "$KERNEL_VERSION" | awk -F '.' '{print $2}')" >> $GITHUB_ENV
+    - name: Get Packing Tools
+      shell: bash
+      run: |
+        set -euo pipefail
 
-      - name: Get Kernel Arch
-        shell: bash
-        run: |
-          cd $GITHUB_WORKSPACE/device_kernel
+        if [[ "${PACK_METHOD:-}" != "AnyKernel3" && "${PACK_METHOD:-}" != "MKBOOTIMG" ]]; then
+          echo "::error::Unsupported or missing PACK_METHOD: '${PACK_METHOD:-}'."
+          exit 1
+        fi
 
-          if [[ -d "arch/arm64/configs" ]]; then
-            echo "KERNEL_ARCH=arm64" >> $GITHUB_ENV
-
+        if [[ "$PACK_METHOD" == "AnyKernel3" ]]; then
+          cd "$GITHUB_WORKSPACE/device_kernel"
+          if [[ -d "AnyKernel3" ]]; then
+            echo "[+] Found AnyKernel3 in Kernel!"
           else
-            echo "[-] Non-ARM64 Devies not supported!"
-            false
-
+            git clone "$AK3_SOURCE" -b "$AK3_BRANCH" AnyKernel3 --depth=1
           fi
+        fi
 
-      - name: Get Packing Tools
-        shell: bash
-        run: |
-          # Set ${{ env.PACK_METHOD }}
+        if [[ "$PACK_METHOD" == "MKBOOTIMG" || "${DEFCONFIG_FROM_BOOT:-}" == "true" ]]; then
+          cd "$GITHUB_WORKSPACE"
+          git clone https://android.googlesource.com/platform/system/tools/mkbootimg "$GITHUB_WORKSPACE/mkboottools" -b main-kernel-build-2024 --depth=1
+          "$CURLX" "$BOOT_SOURCE" "$GITHUB_WORKSPACE/boot_source_${DEVICE_NAME}.img"
+          echo "[+] Downloaded mkbootimg tools and boot image successfully!"
+        fi
 
-          if [[ "${{ env.PACK_METHOD }}" == "AnyKernel3" ]]; then
-            cd $GITHUB_WORKSPACE/device_kernel
+        echo "PACK_METHOD=${PACK_METHOD}" >> "$GITHUB_ENV"
 
-            if [[ -d "AnyKernel3" ]]; then
-              echo "[+] Found AnyKernel3 in Kernel!"
+    - name: Get DEFCONFIG
+      if: env.DEFCONFIG_SOURCE != '' || env.DEFCONFIG_FROM_BOOT == 'true' || env.DEFCONFIG_ORIGIN_IMAGE != ''
+      shell: bash
+      working-directory: device_kernel
+      run: |
+        set -euo pipefail
+        DEFCONFIG_OUT="arch/${KERNEL_ARCH}/configs/${DEFCONFIG_NAME}"
 
-            else
-              git clone "${{ env.AK3_SOURCE }}" -b "${{ env.AK3_BRANCH }}" AnyKernel3 --depth=1
+        if [[ -n "${DEFCONFIG_SOURCE:-}" ]]; then
+          "$CURLX" "$DEFCONFIG_SOURCE" "$DEFCONFIG_OUT"
+        elif [[ "${DEFCONFIG_FROM_BOOT:-}" == "true" ]]; then
+          BOOT_IMG="$GITHUB_WORKSPACE/boot_source_${DEVICE_NAME}.img"
+          if [[ ! -f "$BOOT_IMG" ]]; then
+            echo "::error::Boot image not found at $BOOT_IMG."
+            exit 1
+          fi
+          "$GITHUB_WORKSPACE/mkboottools/unpack_bootimg.py" --boot_img "$BOOT_IMG" --out "$GITHUB_WORKSPACE/out"
+          mv "$GITHUB_WORKSPACE/out/kernel" "$GITHUB_WORKSPACE/device_kernel/Image"
+          ./scripts/extract-ikconfig ./Image > "$DEFCONFIG_OUT"
+        elif [[ -n "${DEFCONFIG_ORIGIN_IMAGE:-}" ]]; then
+          "$CURLX" "$DEFCONFIG_ORIGIN_IMAGE" ./Image
+          ./scripts/extract-ikconfig ./Image > "$DEFCONFIG_OUT"
+        fi
 
-            fi
-          elif [[ "${{ env.PACK_METHOD }}" == "MKBOOTIMG" ]] || [ "${{ env.DEFCONFIG_FROM_BOOT }}" == "true" ]; then
-            cd $GITHUB_WORKSPACE
-            git clone https://android.googlesource.com/platform/system/tools/mkbootimg $GITHUB_WORKSPACE/mkboottools -b main-kernel-build-2024 --depth=1
-            ${{ env.CURLX }} ${{ env.BOOT_SOURCE }} $GITHUB_WORKSPACE/boot_source_${{ env.DEVICE_NAME }}.img
-            echo "[+] Get MKBOOTIMG successfully!"
-            cd device_kernel
+    - name: Clean KernelSU and Hook
+      shell: bash
+      working-directory: device_kernel
+      run: |
+        set -euo pipefail
+        echo "::group::[+] Starting clean hook..."
+        cp /tmp/Bin/clean_hook.sh ./
+        bash clean_hook.sh
+        echo "::endgroup::"
+        echo "[+] Cleaned hook."
 
+    - name: Set KernelSU
+      shell: bash
+      working-directory: device_kernel
+      run: |
+        set -euo pipefail
+
+        install_ksu() {
+          local setup_url="$1"
+          local git_url="$2"
+          local branch="$3"
+          local folder="$4"
+
+          echo "KERNELSU_NAME=${folder}" >> "$GITHUB_ENV"
+
+          case "$KERNELSU_METHOD" in
+            shell)
+              curl -fsSL "$setup_url" | bash -s "$branch"
+              ;;
+            manual)
+              git clone "$git_url" -b "$branch" "$folder"
+              ln -sf "../$folder/kernel" "drivers/kernelsu"
+              grep -q "kernelsu" drivers/Makefile || printf '\nobj-$(CONFIG_KSU) += kernelsu/\n' >> drivers/Makefile
+              grep -q 'source "drivers/kernelsu/Kconfig"' drivers/Kconfig || sed -i '/endmenu/i\source "drivers/kernelsu/Kconfig"' drivers/Kconfig
+              echo "[+] KernelSU manual setup done."
+              ;;
+            only)
+              git clone "$git_url" -b "$branch" "$folder"
+              ln -sf "../$folder/kernel" "drivers/kernelsu"
+              ;;
+            *)
+              echo "::error::Invalid KERNELSU_METHOD: '$KERNELSU_METHOD'. Expected 'shell', 'manual', or 'only'."
+              exit 1
+              ;;
+          esac
+        }
+
+        if [[ "${KERNELSU_AUTO_GET:-}" == "true" ]]; then
+          case "$KERNELSU_AUTO_FORK" in
+            xxksu)
+              if [[ "${SUSFS_ENABLE:-}" == "true" ]]; then
+                echo "::error::xxksu doesn't support SUSFS!"
+                exit 1
+              fi
+              AUTHOR="RexxSU"; REPO="KernelSU"; ORIGIN_BRANCH="rebase"; KSU_BRANCH="rebase"; FOLDER="KernelSU"
+              ;;
+            rsuntk)
+              if [[ "${SUSFS_ENABLE:-}" == "true" ]]; then
+                echo "::error::rsuntk doesn't support SUSFS!"
+                exit 1
+              fi
+              AUTHOR="rsuntk"; REPO="KernelSU"; ORIGIN_BRANCH="master"; KSU_BRANCH="master"; FOLDER="KernelSU"
+              ;;
+            sukisu)
+              AUTHOR="SukiSU-Nova"; REPO="SukiSU-Nova"; ORIGIN_BRANCH="main"; KSU_BRANCH="builtin"; FOLDER="KernelSU"
+              ;;
+            next)
+              if [[ "${SUSFS_ENABLE:-}" == "true" ]]; then
+                echo "::error::next doesn't support SUSFS!"
+                exit 1
+              fi
+              AUTHOR="KernelSU-Next"; REPO="KernelSU-Next"; ORIGIN_BRANCH="legacy"; KSU_BRANCH="legacy"; FOLDER="KernelSU-Next"
+              ;;
+            bakasu)
+              AUTHOR="Baka-SU"; REPO="BakaSU"; ORIGIN_BRANCH="main"; KSU_BRANCH="main"; FOLDER="KernelSU"
+              ;;
+            *)
+              echo "::error::Invalid KERNELSU_AUTO_FORK: '$KERNELSU_AUTO_FORK'."
+              exit 1
+              ;;
+          esac
+
+          install_ksu \
+            "https://raw.githubusercontent.com/${AUTHOR}/${REPO}/refs/heads/${ORIGIN_BRANCH}/kernel/setup.sh" \
+            "https://github.com/${AUTHOR}/${REPO}.git" \
+            "$KSU_BRANCH" \
+            "$FOLDER"
+        else
+          FOLDER="KernelSU"
+          [[ "${KERNELSU_SOURCE:-}" == *Next* ]] && FOLDER="KernelSU-Next"
+          install_ksu "$KERNELSU_SOURCE" "$KERNELSU_SOURCE" "$KERNELSU_BRANCH" "$FOLDER"
+        fi
+
+        echo "KERNELSU_METHOD=${KERNELSU_METHOD}" >> "$GITHUB_ENV"
+
+    - name: KPM Function Support
+      if: env.KPM_ENABLE == 'true'
+      shell: bash
+      working-directory: device_kernel
+      run: |
+        set -euo pipefail
+        DEFCONFIG_FILE="./arch/${KERNEL_ARCH}/configs/${DEFCONFIG_NAME}"
+
+        enable_kpm_configs() {
+          if sed -n '/^config KALLSYMS_ALL/,/^[^ \t]/p' init/Kconfig | grep -q 'depends on.*DEBUG_KERNEL'; then
+            echo "CONFIG_DEBUG_KERNEL=y" >> "$DEFCONFIG_FILE"
+          fi
+          echo "CONFIG_KALLSYMS=y" >> "$DEFCONFIG_FILE"
+          echo "CONFIG_KALLSYMS_ALL=y" >> "$DEFCONFIG_FILE"
+        }
+
+        get_kpm_tools() {
+          echo "[+] Detected set_memory."
+          echo "CONFIG_KPM=y" >> "$DEFCONFIG_FILE"
+          "$CURLX" "$KPM_PATCH_SOURCE" patch
+
+          if [[ -f "patch" ]]; then
+            chmod a+x patch
+            echo "[+] Downloaded KPM tools successfully!"
           else
-            echo "[-] Need packing method! "
-            false
-
+            echo "::error::Failed to download KPM tools!"
+            exit 1
           fi
+        }
 
-          echo "PACK_METHOD=${{ env.PACK_METHOD }}" >> $GITHUB_ENV
+        get_kpatch_next_tools() {
+          local repo="KernelSU-Next/KPatch-Next"
+          "$CURLX" "https://github.com/$repo/releases/latest/download/kpimg-linux" kpimg-linux
+          "$CURLX" "https://github.com/$repo/releases/latest/download/kptools-linux" kptools-linux
 
-      - name: Get DEFCONFIG
-        if: env.DEFCONFIG_SOURCE != '' || env.DEFCONFIG_FROM_BOOT == 'true'
-        shell: bash
-        run: |
-          cd $GITHUB_WORKSPACE/device_kernel
-
-          if [[ -n "${{ env.DEFCONFIG_SOURCE }}" ]]; then
-            ${{ env.CURLX }} ${{ env.DEFCONFIG_SOURCE }} device_kernel/arch/"${{ env.KERNEL_ARCH }}"/configs/${{ env.DEFCONFIG_NAME }}
-
-          elif [[ -z "${{ env.DEFCONFIG_ORIGIN_IMAGE }}" ]]; then
-            if [[ "${{ env.DEFCONFIG_FROM_BOOT }}" == "true" ]]; then
-                if [[ -f "${{ env.BOOT_SOURCE }}" ]]; then
-                    ${{ env.CURLX }} "${{ env.BOOT_SOURCE }}" $GITHUB_WORKSPACE/boot.img
-                    $GITHUB_WORKSPACE/mkboottools/unpack_bootimg.py --boot_img $GITHUB_WORKSPACE/boot.img
-                    mv $GITHUB_WORKSPACE/out/kernel $GITHUB_WORKSPACE/device_kernel/Image
-                    $GITHUB_WORKSPACE/device_kernel/scripts/extract-ikconfig $GITHUB_WORKSPACE/device_kernel/Image > $GITHUB_WORKSPACE/device_kernel/arch/"${{ env.KERNEL_ARCH }}"/configs/${{ env.DEFCONFIG_NAME }}
-
-                fi
-            else
-                ${{ env.CURLX }} "${{ env.DEFCONFIG_ORIGIN_IMAGE }}" $GITHUB_WORKSPACE/device_kernel/Image
-                $GITHUB_WORKSPACE/device_kernel/scripts/extract-ikconfig $GITHUB_WORKSPACE/device_kernel/Image > $GITHUB_WORKSPACE/device_kernel/arch/"${{ env.KERNEL_ARCH }}"/configs/${{ env.DEFCONFIG_NAME }}
-
-            fi
-          fi
-
-      - name: Cleaned KernelSU and Hook
-        shell: bash
-        run: |
-          cd $GITHUB_WORKSPACE/device_kernel
-
-          echo "::group::[+] Starting clean hook..."
-          cp /tmp/Bin/clean_hook.sh ./
-          bash clean_hook.sh
-          echo "::endgroup::"
-          echo "[+] Cleaned hook."
-
-      - name: Set KernelSU
-        shell: bash
-        run: |
-          cd $GITHUB_WORKSPACE/device_kernel
-
-          # Function
-          KERNELSU_AUTO(){
-            if [[ "${{ env.KERNELSU_AUTO_FORK }}" == "xxksu" ]]; then
-                KERNELSU_AUTHOR="RexxSU"
-                KERNELSU_NAME="KernelSU"
-                KERNELSU_ORIGIN_BRANCH="master"
-                if [[ "${{ env.SUSFS_ENABLE }}" == "true" ]]; then
-                    echo "[-] ${{ env.KERNELSU_AUTO_FORK }} doesn't support SUSFS! "
-                    false
-                else
-                    KERNELSU_BRANCH="master"
-                fi
-
-            elif [[ "${{ env.KERNELSU_AUTO_FORK }}" == "rsuntk" ]]; then
-                KERNELSU_AUTHOR="rsuntk"
-                KERNELSU_NAME="KernelSU"
-                KERNELSU_ORIGIN_BRANCH="master"
-                if [[ "${{ env.SUSFS_ENABLE }}" == "true" ]]; then
-                    echo "[-] ${{ env.KERNELSU_AUTO_FORK }} doesn't support SUSFS! "
-                    false
-                else
-                    KERNELSU_BRANCH="master"
-                fi
-
-            elif [[ "${{ env.KERNELSU_AUTO_FORK }}" == "sukisu" ]]; then
-                KERNELSU_AUTHOR="SukiSU-Nova"
-                KERNELSU_NAME="SukiSU-Nova"
-                KERNELSU_ORIGIN_BRANCH="main"
-                if [[ "${{ env.SUSFS_ENABLE }}" == "true" ]]; then
-                    KERNELSU_BRANCH="builtin"
-                else
-                    KERNELSU_BRANCH="builtin"
-                fi
-
-            elif [[ "${{ env.KERNELSU_AUTO_FORK }}" == "next" ]]; then
-                KERNELSU_AUTHOR="KernelSU-Next"
-                KERNELSU_NAME="KernelSU-Next"
-                KERNELSU_ORIGIN_BRANCH="legacy"
-                if [[ "${{ env.SUSFS_ENABLE }}" == "true" ]]; then
-                    echo "[-] ${{ env.KERNELSU_AUTO_FORK }} doesn't support SUSFS! "
-                    false
-                else
-                    KERNELSU_BRANCH="legacy"
-                fi
-
-            elif [[ "${{ env.KERNELSU_AUTO_FORK }}" == "bakasu" ]]; then
-                KERNELSU_AUTHOR="Baka-SU"
-                KERNELSU_NAME="BakaSU"
-                KERNELSU_ORIGIN_BRANCH="main"
-                if [[ "${{ env.SUSFS_ENABLE }}" == "true" ]]; then
-                    KERNELSU_BRANCH="main"
-                else
-                    KERNELSU_BRANCH="main"
-                fi
-
-            else
-                echo "[-] Please input vaild fork name!"
-                false
-
-            fi
-
-            if [[ "${{ env.KERNELSU_AUTO_FORK }}" == "next" ]]; then
-                KERNELSU_FOLDER="KernelSU-Next"
-                echo "KERNELSU_NAME=$KERNELSU_FOLDER" >> $GITHUB_ENV
-
-            else
-                KERNELSU_FOLDER="KernelSU"
-                echo "KERNELSU_NAME=$KERNELSU_FOLDER" >> $GITHUB_ENV
-
-            fi
-
-            if [[ "${{ env.KERNELSU_METHOD }}" == "shell" ]]; then
-                curl -sSL "https://raw.githubusercontent.com/${KERNELSU_AUTHOR}/${KERNELSU_NAME}/refs/heads/${KERNELSU_ORIGIN_BRANCH}/kernel/setup.sh" | bash -s "$KERNELSU_BRANCH"
-
-            elif [[ "${{ env.KERNELSU_METHOD }}" == "manual" ]]; then
-                git clone "https://github.com/$KERNELSU_AUTHOR/$KERNELSU_NAME.git" -b "$KERNELSU_BRANCH" "$KERNELSU_FOLDER"
-                ln -sf "../$KERNELSU_FOLDER/kernel" "drivers/kernelsu"
-                grep -q "kernelsu" "$GITHUB_WORKSPACE/device_kernel/drivers/Makefile" || printf "\nobj-\$(CONFIG_KSU) += kernelsu/\n" >> $GITHUB_WORKSPACE/device_kernel/drivers/Makefile
-                grep -q "source \"drivers/kernelsu/Kconfig\"" "$GITHUB_WORKSPACE/device_kernel/drivers/Kconfig" || sed -i "/endmenu/i\source \"drivers/kernelsu/Kconfig\"" "${GITHUB_WORKSPACE}/device_kernel/drivers/Kconfig"
-                echo "[+] KernelSU Settings done."
-
-            elif [[ "${{ env.KERNELSU_METHOD }}" == "only" ]]; then
-                git clone "https://github.com/$KERNELSU_AUTHOR/$KERNELSU_NAME.git" -b "$KERNELSU_BRANCH" "$KERNELSU_FOLDER"
-                ln -sf "../$KERNELSU_FOLDER/kernel" "drivers/kernelsu"
-
-            fi
-          }
-
-          KERNELSU_MANUAL(){
-            if [[ "${{ env.KERNELSU_SOURCE }}" == *Next* ]]; then
-                KERNELSU_FOLDER="KernelSU-Next"
-                echo "KERNELSU_NAME=$KERNELSU_FOLDER" >> $GITHUB_ENV
-
-            else
-                KERNELSU_FOLDER="KernelSU"
-                echo "KERNELSU_NAME=$KERNELSU_FOLDER" >> $GITHUB_ENV
-
-            fi
-
-            if [[ "${{ env.KERNELSU_METHOD }}" == "shell" ]]; then
-                curl -sSL "${{ env.KERNELSU_SOURCE }}" | bash -s "${{ env.KERNELSU_BRANCH }}"
-
-            elif [[ "${{ env.KERNELSU_METHOD }}" == "manual" ]]; then
-                git clone "${{ env.KERNELSU_SOURCE }}" -b "${{ env.KERNELSU_BRANCH }}" "$KERNELSU_FOLDER"
-                ln -sf "../$KERNELSU_FOLDER/kernel" "drivers/kernelsu"
-                grep -q "kernelsu" "$GITHUB_WORKSPACE/device_kernel/drivers/Makefile" || printf "\nobj-\$(CONFIG_KSU) += kernelsu/\n" >> $GITHUB_WORKSPACE/device_kernel/drivers/Makefile
-                grep -q "source \"drivers/kernelsu/Kconfig\"" "$GITHUB_WORKSPACE/device_kernel/drivers/Kconfig" || sed -i "/endmenu/i\source \"drivers/kernelsu/Kconfig\"" "${GITHUB_WORKSPACE}/device_kernel/drivers/Kconfig"
-                echo "[+] KernelSU Settings done."
-
-            elif [[ "${{ env.KERNELSU_METHOD }}" == "only" ]]; then
-                git clone "${{ env.KERNELSU_SOURCE }}" -b "${{ env.KERNELSU_BRANCH }}" "$KERNELSU_FOLDER"
-                ln -sf "../$KERNELSU_FOLDER/kernel" "drivers/kernelsu"
-
-            fi
-          }
-
-
-          # Core
-          if [[ ${{ env.KERNELSU_AUTO_GET }} == "true" ]]; then
-            KERNELSU_AUTO
-
+          if [[ -f "kptools-linux" ]]; then
+            chmod a+x kptools-linux
+            echo "[+] Downloaded KPatch-Next tools successfully!"
           else
-            KERNELSU_MANUAL
-
+            echo "::error::Failed to download KPatch-Next tools!"
+            exit 1
           fi
-          echo "KERNELSU_METHOD=${{ env.KERNELSU_METHOD }}" >> $GITHUB_ENV
+        }
 
-      - name: KPM Function Support
-        if: env.KPM_ENABLE == 'true'
-        shell: bash
-        run: |
-          cd $GITHUB_WORKSPACE/device_kernel
+        if [[ "${KPM_INLINE:-}" == "true" ]]; then
+          if [[ "${KERNELSU_SOURCE:-}" == *SukiSU* || "${KERNELSU_AUTO_FORK:-}" == "sukisu" ]]; then
+            echo "[+] Detected SukiSU-Ultra with KPM Inline enabled."
+            enable_kpm_configs
 
-          ENABLE_KPM_CONFIGS(){
-            sed -n '/^config KALLSYMS_ALL/,/^[^ \t]/p' init/Kconfig | grep -q 'depends on.*DEBUG_KERNEL' && echo "CONFIG_DEBUG_KERNEL=y" >> ./arch/${{ env.KERNEL_ARCH }}/configs/${{ env.DEFCONFIG_NAME }}
-            echo "CONFIG_KALLSYMS=y" >> ./arch/${{ env.KERNEL_ARCH }}/configs/${{ env.DEFCONFIG_NAME }}
-            echo "CONFIG_KALLSYMS_ALL=y" >> ./arch/${{ env.KERNEL_ARCH }}/configs/${{ env.DEFCONFIG_NAME }}
-
-          }
-
-          GET_KPM_TOOLS(){
-            echo "[+] Detected set_memory."
-            echo "CONFIG_KPM=y" >> ./arch/"${{ env.KERNEL_ARCH }}"/configs/${{ env.DEFCONFIG_NAME }}
-            ${{ env.CURLX }} "${{ env.KPM_PATCH_SOURCE }}" patch
-
-            if [ -f "patch" ]; then
-                chmod a+x patch
-                echo "[+] Get KPM Tools successfully !"
-            else
-                echo "[-] Get KPM Tools failed !"
-                false
+            if [[ ! -f "include/linux/set_memory.h" ]]; then
+              cp /tmp/Patches/Patch/set_memory_to_49_and_low.patch ./
+              patch -p1 < set_memory_to_49_and_low.patch || true
+              echo "[+] Applied set_memory patch (check for .rej if errors occurred)."
             fi
-
-          }
-
-          GET_KPATCH_NEXT_TOOLS(){
-            REPO="KernelSU-Next/KPatch-Next"
-            ${{ env.CURLX }} "https://github.com/$REPO/releases/latest/download/kpimg-linux" kpimg-linux
-            ${{ env.CURLX }} "https://github.com/$REPO/releases/latest/download/kptools-linux" kptools-linux
-
-            if [ -f "kptools-linux" ]; then
-                chmod a+x kptools-linux
-                echo "[+] Get KPatch-Next Tools successfully !"
-            else
-                echo "[-] Get KPatch-Next Tools failed !"
-                false
-            fi
-
-          }
-
-          if [[ "${{ env.KERNELSU_SOURCE }}" == *SukiSU* ]] || [[ "${{ env.KERNELSU_AUTO_FORK }}" == "sukisu" ]] && [[ "${{ env.KPM_INLINE }}" == "true" ]]; then
-            echo "[+] Detected SukiSU-Ultra and enabled KPM Inline."
-            ENABLE_KPM_CONFIGS
-
-            if [ -f "include/linux/set_memory.h" ]; then
-                GET_KPM_TOOLS
-
-            else
-                cp /tmp/Patches/Patch/set_memory_to_49_and_low.patch ./
-                patch -p1 < set_memory_to_49_and_low.patch || true
-                echo "[+] Patch set_memory successfully !"
-                echo "[-] If have patch error (.rej), manual fixed it."
-                GET_KPM_TOOLS
-
-            fi
-
-          elif [[ "${{ env.KERNELSU_SOURCE }}" != *SukiSU* ]] || [[ "${{ env.KERNELSU_AUTO_FORK }}" != "sukisu" ]] && [[ "${{ env.KPM_INLINE }}" == "true" ]]; then
-            echo "[-] Your KernelSU Fork could not support KPM Inline!"
-            false
-
-          elif [[ "${{ env.KPM_KPATCH_NEXT }}" == "true" ]]; then
-            GET_KPATCH_NEXT_TOOLS
-
+            get_kpm_tools
           else
-            ENABLE_KPM_CONFIGS
-            echo "[+] Necessary configuration items have been enabled for the KPM feature."
-
+            echo "::error::Your KernelSU fork does not support KPM Inline!"
+            exit 1
           fi
+        elif [[ "${KPM_KPATCH_NEXT:-}" == "true" ]]; then
+          get_kpatch_next_tools
+        else
+          enable_kpm_configs
+          echo "[+] Necessary configuration items have been enabled for KPM."
+        fi
 
-      - name: Set KSU and SUSFS for DEFCONFIG
-        shell: bash
-        run: |
-          cd $GITHUB_WORKSPACE/device_kernel
+    - name: Set KSU and SUSFS for DEFCONFIG
+      shell: bash
+      working-directory: device_kernel
+      run: |
+        set -euo pipefail
+        DEFCONFIG_FILE="./arch/${KERNEL_ARCH}/configs/${DEFCONFIG_NAME}"
 
-          # Neccssary
-          echo "CONFIG_KSU=y" >> ./arch/${{ env.KERNEL_ARCH }}/configs/${{ env.DEFCONFIG_NAME }}
+        echo "CONFIG_KSU=y" >> "$DEFCONFIG_FILE"
 
-          # Fork
-          if [[ "${{ env.KERNELSU_SOURCE }}" == *rsuntk* ]] || [[ "${{ env.KERNELSU_SOURCE }}" == *Next* ]] || [[ "${{ env.KERNELSU_AUTO_FORK }}" == "rsuntk" ]] || [[ "${{ env.KERNELSU_AUTO_FORK }}" == "next" ]] || [[ "${{ env.KERNELSU_SOURCE }}" == *BakaSU* ]] || [[ "${{ env.KERNELSU_AUTO_FORK }}" == "bakasu" ]]; then
-            if [[ ${{ env.SUSFS_ENABLE }} != "true" ]]; then
-                echo "CONFIG_KSU_MANUAL_HOOK=y" >> ./arch/${{ env.KERNEL_ARCH }}/configs/${{ env.DEFCONFIG_NAME }}
-
-            fi
+        # Manual hook when SUSFS is disabled
+        if [[ "${KERNELSU_SOURCE:-}" == *rsuntk* || "${KERNELSU_SOURCE:-}" == *Next* || "${KERNELSU_SOURCE:-}" == *BakaSU* || \
+              "${KERNELSU_AUTO_FORK:-}" == "rsuntk" || "${KERNELSU_AUTO_FORK:-}" == "next" || "${KERNELSU_AUTO_FORK:-}" == "bakasu" ]]; then
+          if [[ "${SUSFS_ENABLE:-}" != "true" ]]; then
+            echo "CONFIG_KSU_MANUAL_HOOK=y" >> "$DEFCONFIG_FILE"
           fi
+        fi
 
-          if [[ "${{ env.KERNELSU_SOURCE }}" == *blackslashxx* ]] || [[ "${{ env.KERNELSU_AUTO_FORK }}" == "xxksu" ]]; then
-            echo "CONFIG_KSU_KPROBES_KSUD=n" >> ./arch/${{ env.KERNEL_ARCH }}/configs/${{ env.DEFCONFIG_NAME }}
+        if [[ "${KERNELSU_SOURCE:-}" == *blackslashxx* || "${KERNELSU_AUTO_FORK:-}" == "xxksu" ]]; then
+          echo "CONFIG_KSU_KPROBES_KSUD=n" >> "$DEFCONFIG_FILE"
+        fi
 
+        if [[ "${KERNELSU_SOURCE:-}" == *SukiSU* || "${KERNELSU_SOURCE:-}" == *BakaSU* || \
+              "${KERNELSU_AUTO_FORK:-}" == "sukisu" || "${KERNELSU_AUTO_FORK:-}" == "bakasu" ]]; then
+          if [[ "${SUSFS_ENABLE:-}" == "true" ]]; then
+            echo "CONFIG_KSU_SUSFS=y" >> "$DEFCONFIG_FILE"
+          else
+            echo "CONFIG_KSU_SUSFS=n" >> "$DEFCONFIG_FILE"
           fi
+        fi
 
-          if [[ "${{ env.KERNELSU_SOURCE }}" == *SukiSU* ]] || [[ "${{ env.KERNELSU_AUTO_FORK }}" == "sukisu" ]] || [[ "${{ env.KERNELSU_SOURCE }}" == *BakaSU* ]] || [[ "${{ env.KERNELSU_AUTO_FORK }}" == "bakasu" ]]; then
-            if [[ "${{ env.SUSFS_ENABLE }}" != "true" ]]; then
-                echo "CONFIG_KSU_SUSFS=n" >> ./arch/${{ env.KERNEL_ARCH }}/configs/${{ env.DEFCONFIG_NAME }}
-
-            elif [[ "${{ env.SUSFS_ENABLE }}" == "true" ]]; then
-                echo "CONFIG_KSU_SUSFS=y" >> ./arch/${{ env.KERNEL_ARCH }}/configs/${{ env.DEFCONFIG_NAME }}
-            fi
+        # KernelSU-Next allowlist workaround for kernels < 5.10
+        if [[ "${KERNELSU_SOURCE:-}" == *Next* || "${KERNELSU_AUTO_FORK:-}" == "next" ]]; then
+          if (( FIRST_VERSION < 5 || (FIRST_VERSION == 5 && SECOND_VERSION < 10) )); then
+            echo "CONFIG_KSU_ALLOWLIST_WORKAROUND=y" >> "$DEFCONFIG_FILE"
           fi
-
-          if [[ "${{ env.KERNELSU_SOURCE }}" == *Next* ]] || [[ "${{ env.KERNELSU_AUTO_FORK }}" == "next" ]]; then
-            if [ "${{ env.FIRST_VERSION }}" -lt 5 ] && [ "${{ env.SECOND_VERSION }}" -lt 10 ]; then
-                echo "CONFIG_KSU_ALLOWLIST_WORKAROUND=y" >> ./arch/${{ env.KERNEL_ARCH }}/configs/${{ env.DEFCONFIG_NAME }}
-            fi
-          fi
+        fi
