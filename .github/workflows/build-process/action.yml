@@ -97,6 +97,29 @@ runs:
             run_olddefconfig "$build_clang"
           fi
 
+          if [[ "$build_clang" == "true" && "${PREFER_THINLTO:-}" == "true" ]]; then
+            echo "================="
+            echo "=    ThinLTO    ="
+            echo "================="
+            if ! grep -qE "^CONFIG_LTO_CLANG(_FULL)?=y" out/.config; then
+              echo "[-] Kernel does not have Clang Full LTO enabled in defconfig; skipping ThinLTO."
+            elif [[ "${CUSTOM_CMDS:-} ${EXTRA_CMDS:-}" != *"ld.lld"* && "${CUSTOM_CMDS:-} ${EXTRA_CMDS:-}" != *"LLVM=1"* ]]; then
+              echo "[-] Build is not using ld.lld / LLVM=1; skipping ThinLTO."
+            elif grep -q "config LTO_CLANG_THIN" arch/Kconfig; then
+              bash ./scripts/config --file out/.config -d LTO_CLANG_FULL -e LTO_CLANG_THIN
+              run_olddefconfig "$build_clang"
+            elif grep -q "config THINLTO" arch/Kconfig; then
+              bash ./scripts/config --file out/.config -e LTO_CLANG -e THINLTO
+              if [[ -f arch/arm64/kernel/vdso/Makefile ]]; then
+                sed -i 's/-fuse-ld=gold/-fuse-ld=lld/g' arch/arm64/kernel/vdso/Makefile
+              fi
+              run_olddefconfig "$build_clang"
+            else
+              echo "[-] ThinLTO Kconfig option not found in arch/Kconfig; skipping."
+            fi
+            grep -E "LTO_CLANG|THINLTO" out/.config || true
+          fi
+
           # KPM Detect
           if [[ "${KPM_ENABLE:-}" == "true" && "${KPM_INLINE:-}" == "true" ]]; then
             if grep -q "CONFIG_KALLSYMS_ALL=y" out/.config; then
