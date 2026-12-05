@@ -1,201 +1,195 @@
-name: 'Pack Process.'
+name: 'Pack Process'
+description: 'Packages the compiled kernel, DTB/DTBO, and optional modules into an AnyKernel3 zip or boot image.'
 
 runs:
   using: 'composite'
   steps:
-      - name: Make AnyKernel3 Flasher
-        if: env.PACK_METHOD == 'AnyKernel3'
-        shell: bash
-        run: |
-          TIME=$(date +"%Y%m%d%H%M%S")
+    - name: Validate Pack Method
+      if: env.PACK_METHOD != 'AnyKernel3' && env.PACK_METHOD != 'MKBOOTIMG'
+      shell: bash
+      run: |
+        echo "::error::Unsupported or missing PACK_METHOD: '${PACK_METHOD}'. Expected 'AnyKernel3' or 'MKBOOTIMG'."
+        exit 1
 
-          cd $GITHUB_WORKSPACE/device_kernel/
-          IMAGE_DIR="$GITHUB_WORKSPACE/device_kernel/out/arch/${{ env.KERNEL_ARCH }}/boot"
+    - name: Make AnyKernel3 Flasher
+      if: env.PACK_METHOD == 'AnyKernel3'
+      shell: bash
+      working-directory: device_kernel
+      run: |
+        set -euo pipefail
 
-          mkdir -p tmp
+        TIME=$(date +"%Y%m%d%H%M%S")
+        IMAGE_DIR="$GITHUB_WORKSPACE/device_kernel/out/arch/${KERNEL_ARCH}/boot"
 
-          if [[ "${{ env.AK3_SOURCE }}" =~ "osm0sis" ]]; then
-            sed -i 's/ExampleKernel by osm0sis @ xda-developers/NonGKI Kernel Build by JackAltman @ GitHub/g' AnyKernel3/anykernel.sh
-            sed -i 's/do.devicecheck=1/do.devicecheck=0/g' AnyKernel3/anykernel.sh
-            sed -i 's!BLOCK=/dev/block/platform/omap/omap_hsmmc.0/by-name/boot;!BLOCK=auto;!g' AnyKernel3/anykernel.sh
-            sed -i 's/IS_SLOT_DEVICE=0;/IS_SLOT_DEVICE=auto;/g' AnyKernel3/anykernel.sh
+        rm -rf tmp
+        mkdir -p tmp
 
-            if [[ "${{ env.PACK_KMODULES }}" == "true" ]]; then
-              sed -i 's/^do\.modules=.*/do.modules=1/' AnyKernel3/anykernel.sh
-            fi
+        if [[ "${AK3_SOURCE:-}" == *osm0sis* ]]; then
+          sed -i 's/ExampleKernel by osm0sis @ xda-developers/NonGKI Kernel Build by JackAltman @ GitHub/g' AnyKernel3/anykernel.sh
+          sed -i 's/do.devicecheck=1/do.devicecheck=0/g' AnyKernel3/anykernel.sh
+          sed -i 's!BLOCK=/dev/block/platform/omap/omap_hsmmc.0/by-name/boot;!BLOCK=auto;!g' AnyKernel3/anykernel.sh
+          sed -i 's/IS_SLOT_DEVICE=0;/IS_SLOT_DEVICE=auto;/g' AnyKernel3/anykernel.sh
 
-            echo "Now using official AnyKernel3."
+          if [[ "${PACK_KMODULES:-}" == "true" ]]; then
+            sed -i 's/^do\.modules=.*/do.modules=1/' AnyKernel3/anykernel.sh
+          fi
 
+          echo "[+] Using official AnyKernel3."
+        else
+          echo "[+] Using custom AnyKernel3."
+        fi
+
+        # Copy kernel image (fail if none found)
+        KERNEL_FOUND=false
+        for img in Image.gz-dtb Image-dtb Image.gz Image; do
+          if [[ -f "$IMAGE_DIR/$img" ]]; then
+            cp -fp "$IMAGE_DIR/$img" tmp/
+            echo "[+] Found $img!"
+            KERNEL_FOUND=true
+            break
+          fi
+        done
+
+        if [[ "$KERNEL_FOUND" != "true" ]]; then
+          echo "::error::No compiled kernel image found in $IMAGE_DIR."
+          exit 1
+        fi
+
+        # Copy DTBO if present
+        if [[ -f "$IMAGE_DIR/dtbo.img" ]]; then
+          cp -fp "$IMAGE_DIR/dtbo.img" tmp/
+          echo "[+] Found dtbo.img!"
+        else
+          echo "[-] dtbo.img not found (may not be needed for this device)."
+        fi
+
+        # Copy or generate DTB
+        if [[ -f "$IMAGE_DIR/dtb.img" ]]; then
+          cp -fp "$IMAGE_DIR/dtb.img" tmp/dtb
+          echo "[+] Found dtb.img, copied as dtb!"
+        elif [[ -f "$IMAGE_DIR/dtb" ]]; then
+          cp -fp "$IMAGE_DIR/dtb" tmp/
+          echo "[+] Found dtb!"
+        elif [[ "${GENERATE_DTB:-}" == "true" ]]; then
+          if compgen -G "$IMAGE_DIR/dts/${GENERATE_CHIP}/*.dtb" > /dev/null; then
+            DTB_PATH="dts"
+          elif compgen -G "$IMAGE_DIR/dts/vendor/${GENERATE_CHIP}/*.dtb" > /dev/null; then
+            DTB_PATH="dts/vendor"
           else
-            echo "Now using custom AnyKernel3."
-
+            echo "::error::Could not find .dtb files for ${GENERATE_CHIP}, aborting."
+            exit 1
           fi
 
-          if [[ -f "$IMAGE_DIR/Image.gz-dtb" ]]; then
-            cp -fp $IMAGE_DIR/Image.gz-dtb tmp
-            echo "Found Image.gz-dtb !"
+          cat "$IMAGE_DIR/$DTB_PATH/${GENERATE_CHIP}/"*.dtb > "$IMAGE_DIR/dtb"
+          cp -fp "$IMAGE_DIR/dtb" tmp/
+          echo "[+] Generated ${GENERATE_CHIP} DTB."
+        else
+          echo "[-] dtb/dtb.img not found (may not be needed for this device)."
+        fi
 
-          elif [[ -f "$IMAGE_DIR/Image-dtb" ]]; then
-            cp -fp $IMAGE_DIR/Image-dtb tmp
-            echo "Found Image-dtb !"
+        # Pack kernel modules if enabled
+        if [[ "${PACK_KMODULES:-}" == "true" ]]; then
+          echo "[+] Packing kernel modules (.ko)..."
+          mkdir -p tmp/modules/vendor/lib/modules
+          find "$GITHUB_WORKSPACE/device_kernel/out/" -name "*.ko" -exec cp -fp {} tmp/modules/vendor/lib/modules/ \;
 
-          elif [[ -f "$IMAGE_DIR/Image.gz" ]]; then
-            cp -fp $IMAGE_DIR/Image.gz tmp
-            echo "Found Image.gz !"
-
-          elif [[ -f "$IMAGE_DIR/Image" ]]; then
-            cp -fp $IMAGE_DIR/Image tmp
-            echo "Found Image !"
-
-          fi
-
-          if [[ -f "$IMAGE_DIR/dtbo.img" ]]; then
-            cp -fp $IMAGE_DIR/dtbo.img tmp
-            echo "Found dtbo.img !"
-
+          if compgen -G "tmp/modules/vendor/lib/modules/*.ko" > /dev/null; then
+            echo "[+] Found and copied kernel modules."
           else
-            echo "[-] Could not found dtbo.img! Your device maybe needn't the file."
-
+            echo "[-] No kernel modules found, skipping."
+            rm -rf tmp/modules
           fi
+        fi
 
-          if [[ -f "$IMAGE_DIR/dtb.img" ]]; then
-            cp -fp $IMAGE_DIR/dtb.img tmp/dtb
-            echo "Found dtb.img, converted dtb !"
+        cp -rp ./AnyKernel3/* tmp/
+        PACK_FILE="${DEVICE_CODENAME}-${ROM_TEXT}-${TIME}-${PACK_METHOD}.zip"
 
-          elif [ -f "$IMAGE_DIR/dtb" ]; then
-            echo "Found DTB!"
-            cp -fp $IMAGE_DIR/dtb tmp
-
-          elif [ "${{ env.GENERATE_DTB }}" == "true" ]; then
-            if ls $IMAGE_DIR/dts/${{ env.GENERATE_CHIP }}/*.dtb 1> /dev/null 2>&1; then
-                DTB_PATH="dts"
-            elif ls $IMAGE_DIR/dts/vendor/${{ env.GENERATE_CHIP }}/*.dtb 1> /dev/null 2>&1; then
-                DTB_PATH="dts/vendor"
-            else
-                echo "[-] Could not found dts, abort."
-                false
-            fi
-
-            cat $IMAGE_DIR/$DTB_PATH/${{ env.GENERATE_CHIP }}/*.dtb > $IMAGE_DIR/dtb
-            cp -fp $IMAGE_DIR/dtb tmp
-            echo "Generated ${{ env.GENERATE_CHIP }} DTB."
-          else
-            echo "[-] Could not found dtb or dtb.img! Your device maybe needn't the file."
-
-          fi
-
-          # Added kernel modules to AnyKernel3
-          if [ "${{ env.PACK_KMODULES }}" == "true" ]; then
-            echo "[+] Packing kernel modules (.ko)..."
-            mkdir -p tmp/modules/vendor/lib/modules
-            find $GITHUB_WORKSPACE/device_kernel/out/ -name "*.ko" -exec cp -fp {} tmp/modules/vendor/lib/modules/ \;
-
-            if [ "$(ls -A tmp/modules/vendor/lib/modules/ 2>/dev/null)" ]; then
-              echo "[+] Found and copied kernel modules."
-
-            else
-              echo "[-] No kernel modules found, skipping."
-              rm -rf tmp/modules
-
-            fi
-
-          fi
-
-          cp -rp ./AnyKernel3/* tmp
+        (
           cd tmp
-          7za a -mx9 tmp.zip *
-          cd ..
-          cp -fp tmp/tmp.zip ${{ env.DEVICE_CODENAME }}-${{ env.ROM_TEXT }}-$TIME-${{ env.PACK_METHOD }}.zip
-          rm -rf tmp
+          7za a -mx9 "../${PACK_FILE}" ./*
+        )
+        rm -rf tmp
 
-          echo "PACK_NAME=${{ env.DEVICE_CODENAME }}-${{ env.ROM_TEXT }}-$TIME-${{ env.PACK_METHOD }}.zip" >> $GITHUB_ENV
+        echo "PACK_NAME=${PACK_FILE}" >> "$GITHUB_ENV"
 
-      - name: Make Latest Boot Image
-        if: env.PACK_METHOD == 'MKBOOTIMG'
-        shell: bash
-        run: |
-          cd $GITHUB_WORKSPACE/
+    - name: Make Latest Boot Image
+      if: env.PACK_METHOD == 'MKBOOTIMG'
+      shell: bash
+      run: |
+        set -euo pipefail
 
-          IMAGE_DIR="$GITHUB_WORKSPACE/device_kernel/out/arch/${{ env.KERNEL_ARCH }}/boot"
-          TIME=$(date +"%Y%m%d%H%M%S")
-          FORMAT_MKBOOTING=$(echo `mkboottools/unpack_bootimg.py --boot_img=boot_source_${{ env.DEVICE_NAME }}.img --format mkbootimg`)
+        cd "$GITHUB_WORKSPACE"
+        IMAGE_DIR="$GITHUB_WORKSPACE/device_kernel/out/arch/${KERNEL_ARCH}/boot"
+        TIME=$(date +"%Y%m%d%H%M%S")
+        BOOT_IMG="boot_source_${DEVICE_NAME}.img"
 
-          mkdir -p tmp
+        FORMAT_MKBOOTIMG=$(mkboottools/unpack_bootimg.py --boot_img="$BOOT_IMG" --format=mkbootimg)
 
-          mkboottools/unpack_bootimg.py --boot_img boot_source_${{ env.DEVICE_NAME }}.img
+        rm -rf tmp
+        mkdir -p tmp
 
-          if [[ -f "$IMAGE_DIR/Image.gz-dtb" ]]; then
-            rm -f out/kernel
-            cp -fp $IMAGE_DIR/Image.gz-dtb out/kernel
-            echo "Found Image.gz-dtb !"
+        mkboottools/unpack_bootimg.py --boot_img "$BOOT_IMG"
 
-          elif [[ -f "$IMAGE_DIR/Image-dtb" ]]; then
-            rm -f out/kernel
-            cp -fp $IMAGE_DIR/Image-dtb out/kernel
-            echo "Found Image-dtb !"
-
-          elif [[ -f "$IMAGE_DIR/Image.gz" ]]; then
-            rm -f out/kernel
-            cp -fp $IMAGE_DIR/Image.gz out/kernel
-            echo "Found Image.gz !"
-
-          elif [[ -f "$IMAGE_DIR/Image" ]]; then
-            rm -f out/kernel
-            cp -fp $IMAGE_DIR/Image out/kernel
-            echo "Found Image !"
-
+        # Replace kernel image (fail if none found)
+        KERNEL_FOUND=false
+        for img in Image.gz-dtb Image-dtb Image.gz Image; do
+          if [[ -f "$IMAGE_DIR/$img" ]]; then
+            cp -fp "$IMAGE_DIR/$img" out/kernel
+            echo "[+] Found $img!"
+            KERNEL_FOUND=true
+            break
           fi
+        done
 
-          if [[ -f "$IMAGE_DIR/dtbo.img" ]]; then
-            cp -fp $IMAGE_DIR/dtbo.img tmp
-            echo "Found dtbo.img !"
+        if [[ "$KERNEL_FOUND" != "true" ]]; then
+          echo "::error::No compiled kernel image found in $IMAGE_DIR."
+          exit 1
+        fi
 
+        # Copy DTBO if present
+        if [[ -f "$IMAGE_DIR/dtbo.img" ]]; then
+          cp -fp "$IMAGE_DIR/dtbo.img" tmp/
+          echo "[+] Found dtbo.img!"
+        else
+          echo "[-] dtbo.img not found (may not be needed for this device)."
+        fi
+
+        # Replace or generate DTB
+        if [[ -f "$IMAGE_DIR/dtb.img" ]]; then
+          cp -fp "$IMAGE_DIR/dtb.img" out/dtb
+          echo "[+] Found dtb.img, copied as out/dtb!"
+        elif [[ -f "$IMAGE_DIR/dtb" ]]; then
+          cp -fp "$IMAGE_DIR/dtb" out/dtb
+          echo "[+] Found dtb!"
+        elif [[ "${GENERATE_DTB:-}" == "true" ]]; then
+          if compgen -G "$IMAGE_DIR/dts/${GENERATE_CHIP}/*.dtb" > /dev/null; then
+            DTB_PATH="dts"
+          elif compgen -G "$IMAGE_DIR/dts/vendor/${GENERATE_CHIP}/*.dtb" > /dev/null; then
+            DTB_PATH="dts/vendor"
           else
-            echo "[-] Could not found dtbo.img! Your device maybe needn't the file."
-
+            echo "::error::Could not find .dtb files for ${GENERATE_CHIP}, aborting."
+            exit 1
           fi
 
-          if [[ -f "$IMAGE_DIR/dtb.img" ]]; then
-            cp -fp $IMAGE_DIR/dtb.img out/dtb
-            echo "Found dtb.img, converted dtb !"
+          cat "$IMAGE_DIR/$DTB_PATH/${GENERATE_CHIP}/"*.dtb > "$IMAGE_DIR/dtb"
+          cp -fp "$IMAGE_DIR/dtb" out/dtb
+          echo "[+] Generated ${GENERATE_CHIP} dtb."
+        else
+          echo "[-] dtb not found (may not be needed for this device)."
+        fi
 
-          elif [ -f "$IMAGE_DIR/dtb" ]; then
-            echo "Found DTB!"
-            cp -fp $IMAGE_DIR/dtb out/dtb
-
-          elif [ "${{ env.GENERATE_DTB }}" == "true" ]; then
-            if ls $IMAGE_DIR/dts/${{ env.GENERATE_CHIP }}/*.dtb 1> /dev/null 2>&1; then
-                DTB_PATH="dts"
-            elif ls $IMAGE_DIR/dts/vendor/${{ env.GENERATE_CHIP }}/*.dtb 1> /dev/null 2>&1; then
-                DTB_PATH="dts/vendor"
-            else
-                echo "[-] Could not found dts, abort."
-                false
-            fi
-
-            cat $IMAGE_DIR/$DTB_PATH/${{ env.GENERATE_CHIP }}/*.dtb > $IMAGE_DIR/dtb
-            cp -fp $IMAGE_DIR/dtb out/dtb
-            echo "[+] Generated ${{ env.GENERATE_CHIP }} dtb."
-
-          else
-            echo "[-] Could not found dtb! Your device maybe needn't the file."
-
-          fi
-
-          if [[ -f "tmp/dtbo.img" ]]; then
-            eval "mkboottools/mkbootimg.py $FORMAT_MKBOOTING -o boot.img"
-            cp -fp boot.img tmp/
+        if [[ -f "tmp/dtbo.img" ]]; then
+          eval "mkboottools/mkbootimg.py $FORMAT_MKBOOTIMG -o boot.img"
+          cp -fp boot.img tmp/
+          PACK_FILE="${DEVICE_CODENAME}-${ROM_TEXT}-${TIME}-image.zip"
+          (
             cd tmp
-            7za a -mx9 tmp.zip *
-            cd ..
-            cp -fp tmp/tmp.zip ${{ env.DEVICE_CODENAME }}-${{ env.ROM_TEXT }}-$TIME-image.zip
-            rm -rf tmp
-            echo "PACK_NAME=${{ env.DEVICE_CODENAME }}-${{ env.ROM_TEXT }}-$TIME-image.zip" >> $GITHUB_ENV
+            7za a -mx9 "../${PACK_FILE}" ./*
+          )
+        else
+          PACK_FILE="${DEVICE_CODENAME}-${ROM_TEXT}-${TIME}-image.img"
+          eval "mkboottools/mkbootimg.py $FORMAT_MKBOOTIMG -o \"$PACK_FILE\""
+        fi
 
-          else
-            eval "mkboottools/mkbootimg.py $FORMAT_MKBOOTING -o ${{ env.DEVICE_CODENAME }}-${{ env.ROM_TEXT }}-$TIME-image.img"
-            echo "PACK_NAME=${{ env.DEVICE_CODENAME }}-${{ env.ROM_TEXT }}-$TIME-image.img" >> $GITHUB_ENV
-
-          fi
-
-          rm -f $GITHUB_WORKSPACE/boot_source_${{ env.DEVICE_NAME }}.img
+        rm -rf tmp "$GITHUB_WORKSPACE/$BOOT_IMG"
+        echo "PACK_NAME=${PACK_FILE}" >> "$GITHUB_ENV"

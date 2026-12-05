@@ -88,6 +88,7 @@ env:
   MERGE_CONFIG_FILES: "vendor/debugfs.config,vendor/lahaina_QGKI.config"
 
   FREE_MORE_SPACE: "false" # if u want get more space, enabled it.
+  PREFER_THINLTO: "true" # Prefer ThinLTO over Full LTO when supported (skips non-LTO/unsupported kernels).
 
 jobs:
   build-kernel:
@@ -121,7 +122,6 @@ jobs:
           cd $GITHUB_WORKSPACE/device_kernel
 
           # enable CONFIG_TMPFS_XATTR
-
           echo "CONFIG_TMPFS_XATTR=y" >> ./arch/${{ env.KERNEL_ARCH }}/configs/${{ env.DEFCONFIG_NAME }}
 
       - name: 🧰 Patch Kernel of Re:Kernel
@@ -145,7 +145,7 @@ jobs:
       - name: ❌ Set Swap
         uses: pierotofy/set-swap-space@master
         with:
-          swap-size-gb: 16
+          swap-size-gb: 4
 
       - name: 🚀 Build Process
         uses: ./.github/workflows/build-process

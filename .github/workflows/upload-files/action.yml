@@ -1,20 +1,32 @@
-name: 'Upload files.'
+name: 'Upload Build Artifacts'
+description: 'Uploads compiled kernel artifacts based on the configured packaging method.'
 
 runs:
   using: 'composite'
   steps:
-      - name: Upload Build Artifacts For AnyKernel3
-        if: env.PACK_METHOD == 'AnyKernel3'
-        uses: actions/upload-artifact@v7
-        with:
-          path: |
-            device_kernel/${{ env.PACK_NAME }}
-          archive: false
+    - name: Validate Pack Method
+      if: env.PACK_METHOD != 'AnyKernel3' && env.PACK_METHOD != 'MKBOOTIMG'
+      shell: bash
+      run: |
+        echo "::error::Unsupported or missing PACK_METHOD: '${PACK_METHOD}'. Expected 'AnyKernel3' or 'MKBOOTIMG'."
+        exit 1
 
-      - name: Upload Build Artifacts For Boot Image
-        if: env.PACK_METHOD == 'MKBOOTIMG'
-        uses: actions/upload-artifact@v7
-        with:
-          path: |
-            ${{ env.PACK_NAME }}
-          archive: false
+    - name: Upload Build Artifacts For AnyKernel3
+      if: env.PACK_METHOD == 'AnyKernel3'
+      uses: actions/upload-artifact@v7
+      with:
+        name: ${{ env.PACK_NAME }}
+        path: device_kernel/${{ env.PACK_NAME }}
+        archive: false
+        if-no-files-found: error
+        retention-days: 1
+
+    - name: Upload Build Artifacts For Boot Image
+      if: env.PACK_METHOD == 'MKBOOTIMG'
+      uses: actions/upload-artifact@v7
+      with:
+        name: ${{ env.PACK_NAME }}
+        path: ${{ env.PACK_NAME }}
+        archive: false
+        if-no-files-found: error
+        retention-days: 1
