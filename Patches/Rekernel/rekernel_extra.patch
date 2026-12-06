@@ -1,16 +1,43 @@
 diff --git a/drivers/net/rekernel/Kconfig b/drivers/net/rekernel/Kconfig
 new file mode 100644
-index 000000000000..3d83ed9757d6
+index 000000000000..3203fc01f8fe
 --- /dev/null
 +++ b/drivers/net/rekernel/Kconfig
-@@ -0,0 +1,17 @@
+@@ -0,0 +1,43 @@
 +menu "Re:Kernel"
 +
 +config REKERNEL
-+	tristate "Re:Kernel support"
++	bool "Re:Kernel support"
++	depends on NET && INET
 +	default y
 +	help
 +	  Make tombstone users get a better experience.
++	  Built-in Re:Kernel v11.7 for NonGKI kernels (3.18-5.4).
++
++config REKERNEL_GENL
++	bool "Re:Kernel Generic Netlink transport"
++	depends on REKERNEL
++	default y
++	help
++	  Register the "rekernel" Generic Netlink family (v10+/v11+ ABI).
++	  Used by modern librekernel-based tombstone apps.
++
++config REKERNEL_LEGACY_NETLINK
++	bool "Re:Kernel legacy raw-netlink transport"
++	depends on REKERNEL
++	default y
++	help
++	  Open a legacy raw-netlink server (units 22-25, USER_PORT 100)
++	  with /proc/rekernel discovery for older tombstone apps such as
++	  legacy NoActive. Can safely coexist with Generic Netlink.
++
++config REKERNEL_NETWORK
++	bool "Re:Kernel NetReceive unfreeze support"
++	depends on REKERNEL && NETFILTER
++	default y
++	help
++	  Allow Re:Kernel to monitor inbound TCP packets for UIDs opted in
++	  by the userspace tombstone daemon via ADD_MONITOR_NET.
 +
 +config REKERNEL_DEBUG
 +	bool "Re:Kernel debug mode"
@@ -20,200 +47,630 @@ index 000000000000..3d83ed9757d6
 +	  Enable Re:Kernel debug logging output.
 +
 +endmenu
-+
 diff --git a/drivers/net/rekernel/Makefile b/drivers/net/rekernel/Makefile
 new file mode 100644
-index 000000000000..bb613644a5f4
+index 000000000000..d413b52d4236
 --- /dev/null
 +++ b/drivers/net/rekernel/Makefile
-@@ -0,0 +1 @@
+@@ -0,0 +1,10 @@
 +obj-$(CONFIG_REKERNEL) += rekernel.o
-diff --git a/drivers/net/rekernel/rekernel.c b/drivers/net/rekernel/rekernel.c
++rekernel-y := rekernel_main.o rekernel_netlink.o rekernel_binder.o rekernel_signal.o
++rekernel-$(CONFIG_REKERNEL_NETWORK) += rekernel_netfilter.o
++
++ifneq ($(shell grep -qs 'cgroup_task_frozen' $(srctree)/include/linux/cgroup.h && echo y),)
++ccflags-y += -DREKERNEL_HAS_CGROUP_TASK_FROZEN
++endif
++ifneq ($(shell grep -qs 'cgroup_task_freeze' $(srctree)/include/linux/cgroup.h && echo y),)
++ccflags-y += -DREKERNEL_HAS_CGROUP_TASK_FREEZE
++endif
+diff --git a/drivers/net/rekernel/rekernel.h b/drivers/net/rekernel/rekernel.h
 new file mode 100644
-index 000000000000..142bafb162cd
+index 000000000000..0ffcc2654002
 --- /dev/null
-+++ b/drivers/net/rekernel/rekernel.c
-@@ -0,0 +1,253 @@
-+#include <linux/init.h>
++++ b/drivers/net/rekernel/rekernel.h
+@@ -0,0 +1,62 @@
++#ifndef REKERNEL_H
++#define REKERNEL_H
++
++/* Re:Kernel version, single source of truth (used in logs and the version query). */
++#define REKERNEL_MAJOR_VERSION		"11.7"
++
++#define MIN_USERAPP_UID			(10000)
++#define MAX_SYSTEM_UID			(2000)
++#define SYSTEM_APP_UID			(1000)
++#define RESERVE_ORDER			17
++#define WARN_AHEAD_SPACE		(1 << RESERVE_ORDER)
++#define INTERFACETOKEN_BUFF_SIZE	(140)
++#define PARCEL_OFFSET			(16) /* sync with the writeInterfaceToken */
++#define LINE_ERROR			(-1)
++#define LINE_SUCCESS			(0)
++
++/*
++ * Legacy raw-netlink protocol commands from userspace.
++ */
++enum rekernel_cmd_type {
++	REKERNEL_CMD_REMOVE_PROC = 1,
++	REKERNEL_CMD_ADD_MONITOR_NET = 2,
++	REKERNEL_CMD_DEL_MONITOR_NET = 3,
++};
++
++struct rekernel_cmd {
++	int type;
++};
++
++struct rekernel_monitor_net_args {
++	int uid;
++};
++
++/*
++ * Generic Netlink protocol ABI (v10+/v11+).
++ */
++#define REKERNEL_GENL_FAMILY_NAME	"rekernel"
++#define REKERNEL_GENL_VERSION		1
++#define REKERNEL_GENL_MCGRP_NAME	"events"
++
++/* generic netlink commands */
++enum rekernel_genl_cmd {
++	REKERNEL_C_UNSPEC,
++	REKERNEL_C_EVENT,		/* kernel -> user, multicast event (REKERNEL_A_MSG) */
++	REKERNEL_C_ADD_MONITOR_NET,	/* user -> kernel, add uid (carries REKERNEL_A_UID) */
++	REKERNEL_C_DEL_MONITOR_NET,	/* user -> kernel, remove uid (carries REKERNEL_A_UID) */
++	REKERNEL_C_GET_VERSION,		/* user -> kernel, query version; replies unicast with REKERNEL_A_MSG */
++	__REKERNEL_C_MAX,
++};
++#define REKERNEL_C_MAX (__REKERNEL_C_MAX - 1)
++
++/* generic netlink attributes */
++enum rekernel_genl_attr {
++	REKERNEL_A_UNSPEC,
++	REKERNEL_A_MSG,		/* string: event payload in "key=value,...;" format */
++	REKERNEL_A_UID,		/* u32: uid to monitor for MONITOR_NET */
++	REKERNEL_A_PID,		/* u32: pid */
++	__REKERNEL_A_MAX,
++};
++#define REKERNEL_A_MAX (__REKERNEL_A_MAX - 1)
++
++#endif /* REKERNEL_H */
+diff --git a/drivers/net/rekernel/rekernel_binder.c b/drivers/net/rekernel/rekernel_binder.c
+new file mode 100644
+index 000000000000..6b1c47ce7d0e
+--- /dev/null
++++ b/drivers/net/rekernel/rekernel_binder.c
+@@ -0,0 +1,142 @@
++/*
++ * Copyright (c) Sakion Team. All rights reserved.
++ *
++ * File name: rekernel_binder.c
++ * Description: Re:Kernel binder event handlers (v11.7 logic, NonGKI 3.18-5.4).
++ *              Invoked directly from in-tree binder.c / binder_alloc.c hooks
++ *              without relying on GKI vendor hooks or binder_proc internals.
++ */
++#include <linux/uaccess.h>
++#include <linux/rcupdate.h>
++#ifdef CONFIG_ANDROID_BINDER_IPC_32BIT
++#define BINDER_IPC_32BIT 1
++#endif
++#include <uapi/linux/android/binder.h>
++#include "rekernel_internal.h"
++
++void rekernel_binder_alloc_buf(pid_t target_pid, size_t free_async_space,
++			       size_t needed_size, int is_async)
++{
++	struct task_struct *p;
++	char binder_kmsg[PACKET_SIZE];
++	int len;
++
++	if (!is_async)
++		return;
++
++	if (!(free_async_space < 3 * needed_size ||
++	      free_async_space < WARN_AHEAD_SPACE))
++		return;
++
++	if (!rekernel_netlink_ready())
++		return;
++
++	rcu_read_lock();
++	p = find_task_by_vpid(target_pid);
++	if (p && line_is_frozen(p)) {
++		len = scnprintf(binder_kmsg, sizeof(binder_kmsg),
++			"type=Binder,bindertype=free_buffer_full,oneway=1,from_pid=%d,from=%d,target_pid=%d,target=%d,rpc_name=%s,code=%d;",
++			task_tgid_nr(current), task_uid(current).val,
++			task_tgid_nr(p), task_uid(p).val,
++			"FREE_BUFFER_FULL", -1);
++		rcu_read_unlock();
++#ifdef CONFIG_REKERNEL_DEBUG
++		pr_info("[Re-Kernel] Binder Free buffer full! from=%u | target_pid=%d\n",
++			task_uid(current).val, target_pid);
++#endif
++		sendMessage(binder_kmsg, len);
++		return;
++	}
++	rcu_read_unlock();
++}
++EXPORT_SYMBOL_GPL(rekernel_binder_alloc_buf);
++
++void rekernel_binder_transaction(bool reply,
++				 pid_t src_pid, struct task_struct *src,
++				 pid_t dst_pid, struct task_struct *dst,
++				 const struct binder_transaction_data *tr)
++{
++	char binder_kmsg[PACKET_SIZE];
++	int len;
++
++	if (!src || !dst || !tr)
++		return;
++
++	if (src_pid == dst_pid)
++		return;
++
++	if (!rekernel_netlink_ready())
++		return;
++
++	if (reply) {
++		if (task_uid(dst).val <= MAX_SYSTEM_UID &&
++		    line_is_frozen(dst)) {
++#ifdef CONFIG_REKERNEL_DEBUG
++			pr_info("[Re-Kernel] Sync Binder Reply! from=%u | target=%u\n",
++				task_uid(src).val, task_uid(dst).val);
++#endif
++			len = scnprintf(binder_kmsg, sizeof(binder_kmsg),
++				"type=Binder,bindertype=reply,oneway=0,from_pid=%d,from=%d,target_pid=%d,target=%d,rpc_name=%s,code=%d;",
++				task_tgid_nr(src), task_uid(src).val,
++				task_tgid_nr(dst), task_uid(dst).val,
++				"SYNC_BINDER_REPLY", -1);
++			sendMessage(binder_kmsg, len);
++		}
++		return;
++	}
++
++	if (task_uid(dst).val <= MIN_USERAPP_UID)
++		return;
++
++	if (!line_is_frozen(dst))
++		return;
++
++	if (!(tr->flags & TF_ONE_WAY)) {
++#ifdef CONFIG_REKERNEL_DEBUG
++		pr_info("[Re-Kernel] Sync Binder Transaction! from=%u | target=%u\n",
++			task_uid(src).val, task_uid(dst).val);
++#endif
++		len = scnprintf(binder_kmsg, sizeof(binder_kmsg),
++			"type=Binder,bindertype=transaction,oneway=0,from_pid=%d,from=%d,target_pid=%d,target=%d,rpc_name=%s,code=%d;",
++			task_tgid_nr(src), task_uid(src).val,
++			task_tgid_nr(dst), task_uid(dst).val,
++			"SYNC_BINDER", -1);
++		sendMessage(binder_kmsg, len);
++	} else {
++		char buf_data[INTERFACETOKEN_BUFF_SIZE];
++		char buf[INTERFACETOKEN_BUFF_SIZE] = { 0 };
++		size_t buf_data_size;
++		int i = 0;
++		int j = 0;
++
++		buf_data_size = tr->data_size > INTERFACETOKEN_BUFF_SIZE ?
++				INTERFACETOKEN_BUFF_SIZE : tr->data_size;
++		if (!copy_from_user(buf_data,
++				    (const void __user *)(uintptr_t)tr->data.ptr.buffer,
++				    buf_data_size)) {
++			if (buf_data_size > PARCEL_OFFSET) {
++				char *p = buf_data + PARCEL_OFFSET;
++
++				j = PARCEL_OFFSET + 1;
++				while (i < INTERFACETOKEN_BUFF_SIZE - 1 &&
++				       j < buf_data_size && *p != '\0') {
++					buf[i++] = *p;
++					j += 2;
++					p += 2;
++				}
++				buf[i] = '\0';
++			}
++#ifdef CONFIG_REKERNEL_DEBUG
++			pr_info("[Re-Kernel] ASync Binder Transaction! from=%u | target=%u\n",
++				task_uid(src).val, task_uid(dst).val);
++#endif
++			len = scnprintf(binder_kmsg, sizeof(binder_kmsg),
++				"type=Binder,bindertype=transaction,oneway=1,from_pid=%d,from=%d,target_pid=%d,target=%d,rpc_name=%s,code=%d;",
++				task_tgid_nr(src), task_uid(src).val,
++				task_tgid_nr(dst), task_uid(dst).val,
++				buf, tr->code);
++			sendMessage(binder_kmsg, len);
++		}
++	}
++}
++EXPORT_SYMBOL_GPL(rekernel_binder_transaction);
+diff --git a/drivers/net/rekernel/rekernel_internal.h b/drivers/net/rekernel/rekernel_internal.h
+new file mode 100644
+index 000000000000..af299be16b33
+--- /dev/null
++++ b/drivers/net/rekernel/rekernel_internal.h
+@@ -0,0 +1,102 @@
++/*
++ * Copyright (c) Sakion Team. All rights reserved.
++ *
++ * File name: rekernel_internal.h
++ * Description: kernel-internal glue shared between Re:Kernel translation units.
++ *              Supports NonGKI Linux 3.18-5.4 (both legacy Cgroup v1 and
++ *              backported/native Cgroup v2 freezer).
++ */
++#ifndef REKERNEL_INTERNAL_H
++#define REKERNEL_INTERNAL_H
++
++#include <linux/module.h>
++#include <linux/kernel.h>
++#include <linux/printk.h>
++#include <linux/version.h>
 +#include <linux/types.h>
-+#include <net/sock.h>
-+#include <linux/netlink.h>
-+
-+#include <linux/netfilter.h>
-+#include <linux/netfilter_ipv4.h>
-+#include <linux/netfilter_ipv6.h>
-+#include <net/rtnetlink.h>
-+#include <net/ip.h>
-+#include <net/ipv6.h>
-+#include <net/tcp.h>
-+
++#include <linux/sched.h>
++#if LINUX_VERSION_CODE >= KERNEL_VERSION(4, 11, 0)
++#include <linux/sched/signal.h>
++#include <linux/sched/jobctl.h>
++#endif
++#include <linux/cred.h>
++#include <linux/freezer.h>
++#include <linux/cgroup.h>
++#include <net/rekernel.h>
 +#include "rekernel.h"
 +
-+static const char *binder_type[] = {
-+	"reply",
-+	"transaction",
-+	"free_buffer_full",
-+};
++#define USER_PORT			100
++#define PACKET_SIZE			256
 +
-+static int netlink_unit = NETLINK_REKERNEL_MIN;
++/* ---- freeze-state predicate (compatible with Cgroup v1 & v2, 3.18-5.4+) ---- */
 +
-+static void netlink_rcv_msg(struct sk_buff* socket_buffer) {
-+	/* DO NOTHING */
-+}
-+static struct sock* netlink_socket = NULL;
-+static struct netlink_kernel_cfg rekernel_cfg = {
-+	.input = netlink_rcv_msg, // set recv callback
-+};
-+static int start_rekernel_server(void)
++static inline bool rekernel_is_frozen_state_compatible(struct task_struct *task)
 +{
-+	if (netlink_socket)
-+		return 0;
++#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 1, 0)
++	return (READ_ONCE(task->__state) & TASK_FROZEN) != 0;
++#else
++	return frozen(task);
++#endif
++}
 +
-+	for (netlink_unit = NETLINK_REKERNEL_MIN; netlink_unit < NETLINK_REKERNEL_MAX; netlink_unit++) {
-+		netlink_socket = netlink_kernel_create(&init_net, netlink_unit, &rekernel_cfg);
-+		if (netlink_socket != NULL)
-+			break;
++static inline bool rekernel_is_cgroup_v2_frozen(struct task_struct *task)
++{
++#if defined(REKERNEL_HAS_CGROUP_TASK_FROZEN) || (LINUX_VERSION_CODE >= KERNEL_VERSION(5, 2, 0))
++	if (cgroup_task_frozen(task))
++		return true;
++#endif
++#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 15, 0)
++	if ((task->jobctl & JOBCTL_TRAP_FREEZE) != 0)
++		return true;
++#elif defined(REKERNEL_HAS_CGROUP_TASK_FREEZE) || (LINUX_VERSION_CODE >= KERNEL_VERSION(5, 2, 0))
++	if (cgroup_task_freeze(task))
++		return true;
++#elif defined(JOBCTL_TRAP_FREEZE)
++	if ((task->jobctl & JOBCTL_TRAP_FREEZE) != 0)
++		return true;
++#endif
++	return false;
++}
++
++static inline bool line_is_frozen(struct task_struct *task)
++{
++	struct task_struct *leader;
++
++	if (!task)
++		return false;
++
++	if (rekernel_is_cgroup_v2_frozen(task))
++		return true;
++
++#ifdef CONFIG_CGROUP_FREEZER
++	if (cgroup_freezing(task))
++		return true;
++#endif
++
++	leader = task->group_leader;
++	if (!leader)
++		return true;
++
++	return rekernel_is_frozen_state_compatible(leader) || freezing(leader);
++}
++
++/* ---- netlink transport (rekernel_netlink.c) ---- */
++int sendMessage(const char *packet_buffer, uint16_t len);
++bool rekernel_netlink_ready(void);
++int rekernel_netlink_start(void);
++void rekernel_netlink_stop(void);
++
++/* ---- network-monitor uid map (rekernel_netfilter.c) ---- */
++#ifdef CONFIG_REKERNEL_NETWORK
++void net_uid_add(uid_t uid);
++void net_uid_del(uid_t uid);
++int register_netfilter(void);
++void unregister_netfilter(void);
++#else
++static inline void net_uid_add(uid_t uid) { }
++static inline void net_uid_del(uid_t uid) { }
++static inline int register_netfilter(void) { return LINE_SUCCESS; }
++static inline void unregister_netfilter(void) { }
++#endif
++
++#endif /* REKERNEL_INTERNAL_H */
+diff --git a/drivers/net/rekernel/rekernel_main.c b/drivers/net/rekernel/rekernel_main.c
+new file mode 100644
+index 000000000000..0d0b5ec47078
+--- /dev/null
++++ b/drivers/net/rekernel/rekernel_main.c
+@@ -0,0 +1,50 @@
++/*
++ * Copyright (c) Sakion Team. All rights reserved.
++ *
++ * File name: rekernel_main.c
++ * Description: Re:Kernel built-in init/exit for NonGKI Linux 3.18-5.4.
++ */
++#include "rekernel_internal.h"
++
++bool rekernel_task_frozen(struct task_struct *task)
++{
++	return line_is_frozen(task);
++}
++EXPORT_SYMBOL_GPL(rekernel_task_frozen);
++
++static int __init start_rekernel(void)
++{
++	pr_info("Thank you for choosing Re:Kernel!\n");
++#ifdef CONFIG_REKERNEL_DEBUG
++	pr_info("Debug mode is enabled!\n");
++#endif
++#ifdef CONFIG_REKERNEL_NETWORK
++	pr_info("NetFilter is enabled!\n");
++#endif
++
++	if (rekernel_netlink_start() != LINE_SUCCESS)
++		return -ENODEV;
++
++	if (register_netfilter() != LINE_SUCCESS) {
++		pr_err("%s: Failed to hook netfilter!\n", __func__);
++		rekernel_netlink_stop();
++		return -ENODEV;
 +	}
-+	if (netlink_socket == NULL) {
-+		pr_err("Failed to create Re:Kernel server!\n");
-+		return -1;
-+	}
-+	pr_info("Created Re:Kernel server! NETLINK UNIT: %d\n", netlink_unit);
++
++	pr_info("Re:Kernel v%s initialized!\n", REKERNEL_MAJOR_VERSION);
 +	return 0;
 +}
 +
-+static int rekernel_send_netlink_message(char* msg, uint16_t len) {
-+	struct sk_buff* skbuffer;
-+	struct nlmsghdr* nlhdr;
-+
-+#ifdef CONFIG_REK_DEBUG
-+	pr_info("Sending Re:Kernel Netlink Message: %s", msg);// 事实证明，我们不能打印，打印就该卡成ppt了
-+#endif
-+
-+	skbuffer = nlmsg_new(len, GFP_ATOMIC);
-+	if (!skbuffer) {
-+#ifdef CONFIG_REK_DEBUG
-+		pr_err("netlink alloc failure.\n");
-+#endif
-+		return -1;
-+	}
-+
-+	nlhdr = nlmsg_put(skbuffer, 0, 0, netlink_unit, len, 0);
-+	if (!nlhdr) {
-+#ifdef CONFIG_REK_DEBUG
-+		pr_err("nlmsg_put failaure.\n");
-+#endif
-+		nlmsg_free(skbuffer);
-+		return -1;
-+	}
-+
-+	memcpy(nlmsg_data(nlhdr), msg, len);
-+	return netlink_unicast(netlink_socket, skbuffer, USER_PORT, MSG_DONTWAIT);
-+}
-+
-+void rekernel_report_no_binder_rpc_code(int type, pid_t src_pid, struct task_struct* src, pid_t dst_pid, struct task_struct* dst, bool oneway, char* rpc_name) {
-+	char binder_kmsg[PACKET_SIZE];
-+
-+	if (start_rekernel_server() != 0)
-+		return;
-+
-+	if (!frozen_task_group(dst))
-+		return;
-+
-+	// if (task_uid(src).val == task_uid(dst).val)
-+	// 	return;
-+
-+	snprintf(binder_kmsg, sizeof(binder_kmsg), "type=Binder,bindertype=%s,oneway=%d,from_pid=%d,from=%d,target_pid=%d,target=%d,rpc_name=%s,code=-1;", binder_type[type], oneway, src_pid, task_uid(src).val, dst_pid, task_uid(dst).val, rpc_name);
-+	rekernel_send_netlink_message(binder_kmsg, strlen(binder_kmsg));
-+}
-+
-+void rekernel_report(int reporttype, int type, pid_t src_pid, struct task_struct* src, pid_t dst_pid, struct task_struct* dst, bool oneway, char* rpc_name, __u32 code) {
-+	char binder_kmsg[PACKET_SIZE];
-+
-+	if (start_rekernel_server() != 0)
-+		return;
-+
-+	if (!frozen_task_group(dst))
-+		return;
-+
-+	// if (task_uid(src).val == task_uid(dst).val)
-+	// 	return;
-+
-+	switch (reporttype) {
-+	case BINDER:
-+		snprintf(binder_kmsg, sizeof(binder_kmsg), "type=Binder,bindertype=%s,oneway=%d,from_pid=%d,from=%d,target_pid=%d,target=%d,rpc_name=%s,code=%d;", binder_type[type], oneway, src_pid, task_uid(src).val, dst_pid, task_uid(dst).val, rpc_name, code);
-+		break;
-+	case SIGNAL:
-+		snprintf(binder_kmsg, sizeof(binder_kmsg), "type=Signal,signal=%d,killer_pid=%d,killer=%d,dst_pid=%d,dst=%d;", type, src_pid, task_uid(src).val, dst_pid, task_uid(dst).val);
-+		break;
-+	default:
-+		return;
-+	}
-+	rekernel_send_netlink_message(binder_kmsg, strlen(binder_kmsg));
-+}
-+
-+static inline uid_t line_sock2uid(struct sock *sk)
++static void __exit exit_rekernel(void)
 +{
-+	if (sk && sk->sk_socket)
-+		return SOCK_INODE(sk->sk_socket)->i_uid.val;
-+	else
-+		return 0;
++	pr_info("Re:Kernel closing...\n");
++	unregister_netfilter();
++	rekernel_netlink_stop();
 +}
 +
-+static unsigned int rekernel_pkg_ipv4_ipv6_in(void *priv, struct sk_buff *socket_buffer,
-+		const struct nf_hook_state *state)
++module_init(start_rekernel);
++module_exit(exit_rekernel);
++
++MODULE_LICENSE("GPL");
++MODULE_AUTHOR("Sakion Team");
++MODULE_DESCRIPTION("Make tombstone users get a better experience.");
+diff --git a/drivers/net/rekernel/rekernel_netfilter.c b/drivers/net/rekernel/rekernel_netfilter.c
+new file mode 100644
+index 000000000000..e7a88260cb94
+--- /dev/null
++++ b/drivers/net/rekernel/rekernel_netfilter.c
+@@ -0,0 +1,301 @@
++/*
++ * Copyright (c) Sakion Team. All rights reserved.
++ *
++ * File name: rekernel_netfilter.c
++ * Description: Re:Kernel inbound-network monitor (v11.7 logic, NonGKI 3.18-5.4).
++ *              Uses an RCU-protected UID hashmap with an atomic empty fast-path;
++ *              only emits events for UIDs registered via ADD_MONITOR_NET.
++ */
++#include <linux/atomic.h>
++#include <linux/skbuff.h>
++#include <linux/netfilter.h>
++#include <linux/netfilter_ipv4.h>
++#ifdef CONFIG_IPV6
++#include <linux/netfilter_ipv6.h>
++#include <net/ipv6.h>
++#endif
++#include <linux/hashtable.h>
++#include <linux/slab.h>
++#include <linux/mutex.h>
++#include <linux/rculist.h>
++#include <net/sock.h>
++#include <net/ip.h>
++#include <net/tcp.h>
++#include <net/net_namespace.h>
++#include "rekernel_internal.h"
++
++/* hashmap for net monitor uids */
++#define REKERNEL_NET_UID_HASH_BITS 6
++static DEFINE_HASHTABLE(rekernel_net_uid_map, REKERNEL_NET_UID_HASH_BITS);
++static atomic_t rekernel_net_uid_count = ATOMIC_INIT(0);
++
++struct uid_info {
++	uid_t uid;
++	struct hlist_node hnode;
++	struct rcu_head rcu;
++};
++
++static DEFINE_MUTEX(rekernel_net_uid_mutex);
++
++static bool net_uid_monitored(uid_t uid)
++{
++	struct uid_info *entry;
++
++	hash_for_each_possible_rcu(rekernel_net_uid_map, entry, hnode, uid) {
++		if (entry->uid == uid)
++			return true;
++	}
++	return false;
++}
++
++void net_uid_add(uid_t uid)
++{
++	mutex_lock(&rekernel_net_uid_mutex);
++	if (!net_uid_monitored(uid)) {
++		struct uid_info *entry = kmalloc(sizeof(*entry), GFP_KERNEL);
++
++		if (entry) {
++			entry->uid = uid;
++			hash_add_rcu(rekernel_net_uid_map, &entry->hnode, uid);
++			atomic_inc(&rekernel_net_uid_count);
++		}
++	}
++	mutex_unlock(&rekernel_net_uid_mutex);
++}
++
++void net_uid_del(uid_t uid)
++{
++	struct uid_info *entry;
++
++	mutex_lock(&rekernel_net_uid_mutex);
++	hash_for_each_possible(rekernel_net_uid_map, entry, hnode, uid) {
++		if (entry->uid == uid) {
++			hash_del_rcu(&entry->hnode);
++			atomic_dec(&rekernel_net_uid_count);
++			kfree_rcu(entry, rcu);
++			break;
++		}
++	}
++	mutex_unlock(&rekernel_net_uid_mutex);
++}
++
++#if LINUX_VERSION_CODE >= KERNEL_VERSION(4, 4, 0)
++static unsigned int rekernel_pkg_ipv4_ipv6_in(void *priv,
++					      struct sk_buff *socket_buffer,
++					      const struct nf_hook_state *state)
++#elif LINUX_VERSION_CODE >= KERNEL_VERSION(4, 1, 0)
++static unsigned int rekernel_pkg_ipv4_ipv6_in(const struct nf_hook_ops *ops,
++					      struct sk_buff *socket_buffer,
++					      const struct nf_hook_state *state)
++#else
++static unsigned int rekernel_pkg_ipv4_ipv6_in(const struct nf_hook_ops *ops,
++					      struct sk_buff *socket_buffer,
++					      const struct net_device *in,
++					      const struct net_device *out,
++					      int (*okfn)(struct sk_buff *))
++#endif
 +{
 +	struct sock *sk;
++#ifdef CONFIG_IPV6
 +	unsigned int thoff = 0;
 +	unsigned short frag_off = 0;
++#endif
 +	uid_t uid;
-+	uint hook;
-+	struct net_device *dev = NULL;
++	unsigned int hook;
++	const struct net_device *dev = NULL;
++	struct tcphdr *th;
++	int data_len = 0;
++	bool monitored;
++	u8 ip_ver;
 +
++	/* Zero-overhead fast path when no UIDs are being monitored. */
++	if (likely(atomic_read(&rekernel_net_uid_count) == 0))
++		return NF_ACCEPT;
++
++#if LINUX_VERSION_CODE >= KERNEL_VERSION(4, 1, 0)
 +	if (!socket_buffer || !socket_buffer->len || !state)
 +		return NF_ACCEPT;
-+
 +	hook = state->hook;
-+	if (NF_INET_LOCAL_IN == hook)
++	if (hook == NF_INET_LOCAL_IN)
 +		dev = state->in;
++#else
++	if (!socket_buffer || !socket_buffer->len || !ops)
++		return NF_ACCEPT;
++	hook = ops->hooknum;
++	if (hook == NF_INET_LOCAL_IN)
++		dev = in;
++#endif
 +
-+	if (NULL == dev)
++	if (!dev)
 +		return NF_ACCEPT;
 +
-+	if (ip_hdr(socket_buffer)->version == 4) {
-+		if (ip_hdr(socket_buffer)->protocol != IPPROTO_TCP)
++#if LINUX_VERSION_CODE >= KERNEL_VERSION(4, 4, 0)
++	sk = skb_to_full_sk(socket_buffer);
++	if (!sk || !sk_fullsock(sk))
++		return NF_ACCEPT;
++#else
++	sk = socket_buffer->sk;
++	if (!sk || sk->sk_state == TCP_TIME_WAIT)
++		return NF_ACCEPT;
++#endif
++
++	uid = sock_i_uid(sk).val;
++	if (uid < MIN_USERAPP_UID)
++		return NF_ACCEPT;
++
++	rcu_read_lock();
++	monitored = net_uid_monitored(uid);
++	rcu_read_unlock();
++	if (!monitored)
++		return NF_ACCEPT;
++
++	if (!pskb_may_pull(socket_buffer, 1))
++		return NF_ACCEPT;
++
++	ip_ver = ip_hdr(socket_buffer)->version;
++	if (ip_ver == 4) {
++		struct iphdr *iph4;
++		unsigned int ip_hdr_len;
++
++		if (!pskb_may_pull(socket_buffer, sizeof(struct iphdr)))
 +			return NF_ACCEPT;
-+#if IS_ENABLED(CONFIG_IPV6)
-+	} else if (ip_hdr(socket_buffer)->version == 6) {
++
++		iph4 = ip_hdr(socket_buffer);
++		if (iph4->protocol != IPPROTO_TCP)
++			return NF_ACCEPT;
++
++		ip_hdr_len = iph4->ihl << 2;
++		if (ip_hdr_len < sizeof(struct iphdr))
++			return NF_ACCEPT;
++		if (!pskb_may_pull(socket_buffer, ip_hdr_len + sizeof(struct tcphdr)))
++			return NF_ACCEPT;
++
++		iph4 = ip_hdr(socket_buffer);
++		th = (struct tcphdr *)((unsigned char *)iph4 + ip_hdr_len);
++		data_len = ntohs(iph4->tot_len) - ip_hdr_len - (th->doff << 2);
++#ifdef CONFIG_IPV6
++	} else if (ip_ver == 6) {
++		struct ipv6hdr *iph6;
++
++		if (!pskb_may_pull(socket_buffer, sizeof(struct ipv6hdr)))
++			return NF_ACCEPT;
++
 +		if (ipv6_find_hdr(socket_buffer, &thoff, -1, &frag_off, NULL) != IPPROTO_TCP)
 +			return NF_ACCEPT;
++
++		if (!pskb_may_pull(socket_buffer, thoff + sizeof(struct tcphdr)))
++			return NF_ACCEPT;
++
++		iph6 = ipv6_hdr(socket_buffer);
++		th = (struct tcphdr *)(skb_network_header(socket_buffer) + thoff);
++		data_len = ntohs(iph6->payload_len) - (thoff - sizeof(struct ipv6hdr)) - (th->doff << 2);
 +#endif
 +	} else {
 +		return NF_ACCEPT;
 +	}
 +
-+	sk = skb_to_full_sk(socket_buffer);
-+	if (sk == NULL || !sk_fullsock(sk))
++	if (data_len <= 0 && !th->syn && !th->fin && !th->rst)
 +		return NF_ACCEPT;
 +
-+	uid = line_sock2uid(sk);
-+	if (uid < MIN_USERAPP_UID)
-+		return NF_ACCEPT;
-+
-+	if (netlink_socket != NULL) {// 如果 netlink 未开放，则不要发送netlink message 代码复制于 Rekernel LKM
++#ifdef CONFIG_REKERNEL_DEBUG
++	pr_info("[Re-Kernel] Receive net data! target=%u\n", uid);
++#endif
++	if (rekernel_netlink_ready()) {
 +		char binder_kmsg[PACKET_SIZE];
-+		if (ip_hdr(socket_buffer)->version == 4) {
-+			snprintf(binder_kmsg, sizeof(binder_kmsg), "type=Network,target=%d,proto=ipv4;", uid);
-+#if IS_ENABLED(CONFIG_IPV6)
-+		} else if (ip_hdr(socket_buffer)->version == 6) {
-+			snprintf(binder_kmsg, sizeof(binder_kmsg), "type=Network,target=%d,proto=ipv6;", uid);
++		int len;
++
++		if (ip_ver == 4) {
++			len = scnprintf(binder_kmsg, sizeof(binder_kmsg),
++				"type=Network,target=%d,proto=ipv4,data_len=%d;",
++				uid, data_len);
++#ifdef CONFIG_IPV6
++		} else if (ip_ver == 6) {
++			len = scnprintf(binder_kmsg, sizeof(binder_kmsg),
++				"type=Network,target=%d,proto=ipv6,data_len=%d;",
++				uid, data_len);
 +#endif
 +		} else {
 +			return NF_ACCEPT;
 +		}
-+		rekernel_send_netlink_message(binder_kmsg, strlen(binder_kmsg));
++		sendMessage(binder_kmsg, len);
 +	}
-+	
++
 +	return NF_ACCEPT;
 +}
 +
@@ -225,124 +682,746 @@ index 000000000000..142bafb162cd
 +		.hooknum  = NF_INET_LOCAL_IN,
 +		.priority = NF_IP_PRI_SELINUX_LAST + 1,
 +	},
-+#if IS_ENABLED(CONFIG_IPV6)
++#ifdef CONFIG_IPV6
 +	{
 +		.hook     = rekernel_pkg_ipv4_ipv6_in,
 +		.pf       = NFPROTO_IPV6,
 +		.hooknum  = NF_INET_LOCAL_IN,
 +		.priority = NF_IP6_PRI_SELINUX_LAST + 1,
-+	}
++	},
 +#endif
 +};
 +
++#if LINUX_VERSION_CODE >= KERNEL_VERSION(4, 3, 0)
++static int __net_init rekernel_net_init(struct net *net)
++{
++	return nf_register_net_hooks(net, rekernel_nf_ops, ARRAY_SIZE(rekernel_nf_ops));
++}
++
++static void __net_exit rekernel_net_exit(struct net *net)
++{
++	nf_unregister_net_hooks(net, rekernel_nf_ops, ARRAY_SIZE(rekernel_nf_ops));
++}
++
++static struct pernet_operations rekernel_net_ops = {
++	.init = rekernel_net_init,
++	.exit = rekernel_net_exit,
++};
++#endif
++
 +void unregister_netfilter(void)
 +{
-+	struct net *net;
++	struct uid_info *entry;
++	struct hlist_node *tmp;
++	int bkt;
 +
-+	rtnl_lock();
-+	for_each_net(net) {
-+		nf_unregister_net_hooks(net, rekernel_nf_ops, ARRAY_SIZE(rekernel_nf_ops));
++#if LINUX_VERSION_CODE >= KERNEL_VERSION(4, 3, 0)
++	unregister_pernet_subsys(&rekernel_net_ops);
++#else
++	nf_unregister_hooks(rekernel_nf_ops, ARRAY_SIZE(rekernel_nf_ops));
++#endif
++
++	synchronize_rcu();
++	mutex_lock(&rekernel_net_uid_mutex);
++	hash_for_each_safe(rekernel_net_uid_map, bkt, tmp, entry, hnode) {
++		hash_del(&entry->hnode);
++		kfree(entry);
 +	}
-+	rtnl_unlock();
++	atomic_set(&rekernel_net_uid_count, 0);
++	mutex_unlock(&rekernel_net_uid_mutex);
 +}
 +
 +int register_netfilter(void)
 +{
-+	int rc = LINE_SUCCESS;
-+	struct net *net = NULL;
++	int rc;
 +
-+	rtnl_lock();
-+	for_each_net(net) {
-+		rc = nf_register_net_hooks(net, rekernel_nf_ops, ARRAY_SIZE(rekernel_nf_ops));
-+		if (rc != LINE_SUCCESS) {
-+			pr_err("register netfilter hooks failed, rc=%d\n", rc);
++	hash_init(rekernel_net_uid_map);
++	atomic_set(&rekernel_net_uid_count, 0);
++
++#if LINUX_VERSION_CODE >= KERNEL_VERSION(4, 3, 0)
++	rc = register_pernet_subsys(&rekernel_net_ops);
++#else
++	rc = nf_register_hooks(rekernel_nf_ops, ARRAY_SIZE(rekernel_nf_ops));
++#endif
++	if (rc != 0) {
++		pr_err("register netfilter hooks failed, rc=%d\n", rc);
++		return LINE_ERROR;
++	}
++
++	return LINE_SUCCESS;
++}
+diff --git a/drivers/net/rekernel/rekernel_netlink.c b/drivers/net/rekernel/rekernel_netlink.c
+new file mode 100644
+index 000000000000..08237ae054cd
+--- /dev/null
++++ b/drivers/net/rekernel/rekernel_netlink.c
+@@ -0,0 +1,568 @@
++/*
++ * Copyright (c) Sakion Team. All rights reserved.
++ *
++ * File name: rekernel_netlink.c
++ * Description: Re:Kernel netlink transport (v11.7, NonGKI 3.18-5.4 compatible).
++ *              Supports Generic Netlink ("rekernel" family) and Legacy Raw
++ *              Netlink (units 22-25 + /proc/rekernel) independently or
++ *              simultaneously. Events are queued via a lock-safe ring buffer
++ *              and dispatched on a dedicated high-priority workqueue so
++ *              senders in signal/softirq/binder paths never sleep or deadlock.
++ */
++#include <linux/skbuff.h>
++#include <linux/netlink.h>
++#include <linux/proc_fs.h>
++#include <linux/seq_file.h>
++#include <linux/string.h>
++#include <linux/slab.h>
++#include <linux/spinlock.h>
++#include <linux/mutex.h>
++#include <linux/workqueue.h>
++#include <net/sock.h>
++#include <net/netlink.h>
++#ifdef CONFIG_REKERNEL_GENL
++#include <net/genetlink.h>
++#endif
++#include "rekernel_internal.h"
++
++extern struct net init_net;
++
++/* ---- Lock-safe async dispatch ring buffer ---- */
++#define REKERNEL_RING_SIZE	128
++#define REKERNEL_RING_MASK	(REKERNEL_RING_SIZE - 1)
++
++struct rekernel_msg_slot {
++	uint16_t len;
++	char data[PACKET_SIZE];
++};
++
++static struct rekernel_msg_slot rk_ring[REKERNEL_RING_SIZE];
++static unsigned int rk_ring_head;
++static unsigned int rk_ring_tail;
++static DEFINE_SPINLOCK(rk_ring_lock);
++static struct workqueue_struct *rk_send_wq;
++static struct work_struct rk_send_work;
++
++/* ---- Generic Netlink transport (v10+/v11+) ---- */
++#ifdef CONFIG_REKERNEL_GENL
++static bool rekernel_genl_registered;
++static struct genl_family rekernel_genl_family;
++
++static int rekernel_genl_add_monitor_net(struct sk_buff *skb, struct genl_info *info)
++{
++	uid_t muid;
++
++	if (!info->attrs[REKERNEL_A_UID])
++		return -EINVAL;
++
++	muid = (uid_t)nla_get_u32(info->attrs[REKERNEL_A_UID]);
++#ifdef CONFIG_REKERNEL_DEBUG
++	pr_info("Re-Kernel monitorNet uid=%u\n", muid);
++#endif
++	net_uid_add(muid);
++	return 0;
++}
++
++static int rekernel_genl_del_monitor_net(struct sk_buff *skb, struct genl_info *info)
++{
++	uid_t muid;
++
++	if (!info->attrs[REKERNEL_A_UID])
++		return -EINVAL;
++
++	muid = (uid_t)nla_get_u32(info->attrs[REKERNEL_A_UID]);
++#ifdef CONFIG_REKERNEL_DEBUG
++	pr_info("Re-Kernel delMonitorNet uid=%u\n", muid);
++#endif
++	net_uid_del(muid);
++	return 0;
++}
++
++static int rekernel_genl_get_version(struct sk_buff *skb, struct genl_info *info)
++{
++	struct sk_buff *reply;
++	void *msg_head;
++
++	reply = genlmsg_new(nla_total_size(sizeof(REKERNEL_MAJOR_VERSION)), GFP_KERNEL);
++	if (!reply)
++		return -ENOMEM;
++
++	msg_head = genlmsg_put(reply, info->snd_portid, info->snd_seq,
++			       &rekernel_genl_family, 0, REKERNEL_C_GET_VERSION);
++	if (!msg_head) {
++		nlmsg_free(reply);
++		return -ENOMEM;
++	}
++
++	if (nla_put_string(reply, REKERNEL_A_MSG, REKERNEL_MAJOR_VERSION)) {
++		genlmsg_cancel(reply, msg_head);
++		nlmsg_free(reply);
++		return -EMSGSIZE;
++	}
++
++	genlmsg_end(reply, msg_head);
++	return genlmsg_reply(reply, info);
++}
++
++static const struct nla_policy rekernel_genl_policy[REKERNEL_A_MAX + 1] = {
++	[REKERNEL_A_MSG] = { .type = NLA_NUL_STRING, .len = PACKET_SIZE - 1 },
++	[REKERNEL_A_UID] = { .type = NLA_U32 },
++	[REKERNEL_A_PID] = { .type = NLA_U32 },
++};
++
++static const struct genl_ops rekernel_genl_ops[] = {
++	{
++		.cmd    = REKERNEL_C_ADD_MONITOR_NET,
++#if LINUX_VERSION_CODE < KERNEL_VERSION(5, 2, 0)
++		.policy = rekernel_genl_policy,
++#endif
++		.doit   = rekernel_genl_add_monitor_net,
++	},
++	{
++		.cmd    = REKERNEL_C_DEL_MONITOR_NET,
++#if LINUX_VERSION_CODE < KERNEL_VERSION(5, 2, 0)
++		.policy = rekernel_genl_policy,
++#endif
++		.doit   = rekernel_genl_del_monitor_net,
++	},
++	{
++		.cmd    = REKERNEL_C_GET_VERSION,
++#if LINUX_VERSION_CODE < KERNEL_VERSION(5, 2, 0)
++		.policy = rekernel_genl_policy,
++#endif
++		.doit   = rekernel_genl_get_version,
++	},
++};
++
++static const struct genl_multicast_group rekernel_genl_mcgrps[] = {
++	{ .name = REKERNEL_GENL_MCGRP_NAME },
++};
++
++static struct genl_family rekernel_genl_family = {
++#if LINUX_VERSION_CODE < KERNEL_VERSION(4, 10, 0)
++	.id       = GENL_ID_GENERATE,
++#endif
++	.name     = REKERNEL_GENL_FAMILY_NAME,
++	.version  = REKERNEL_GENL_VERSION,
++	.maxattr  = REKERNEL_A_MAX,
++#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 2, 0)
++	.policy   = rekernel_genl_policy,
++#endif
++	.module   = THIS_MODULE,
++#if LINUX_VERSION_CODE >= KERNEL_VERSION(4, 10, 0)
++	.ops      = rekernel_genl_ops,
++	.n_ops    = ARRAY_SIZE(rekernel_genl_ops),
++	.mcgrps   = rekernel_genl_mcgrps,
++	.n_mcgrps = ARRAY_SIZE(rekernel_genl_mcgrps),
++#endif
++};
++
++static void rekernel_genl_send(const char *packet_buffer, uint16_t len)
++{
++	struct sk_buff *socket_buffer;
++	void *msg_head;
++	int rc;
++
++	if (!rekernel_genl_registered)
++		return;
++
++	socket_buffer = genlmsg_new(nla_total_size(len), GFP_KERNEL);
++	if (!socket_buffer) {
++#ifdef CONFIG_REKERNEL_DEBUG
++		pr_err("Re-Kernel: genlmsg alloc failure!\n");
++#endif
++		return;
++	}
++
++	msg_head = genlmsg_put(socket_buffer, 0, 0, &rekernel_genl_family, 0,
++			       REKERNEL_C_EVENT);
++	if (!msg_head) {
++#ifdef CONFIG_REKERNEL_DEBUG
++		pr_err("Re-Kernel: genlmsg_put failure!\n");
++#endif
++		nlmsg_free(socket_buffer);
++		return;
++	}
++
++	if (nla_put(socket_buffer, REKERNEL_A_MSG, len, packet_buffer)) {
++		genlmsg_cancel(socket_buffer, msg_head);
++		nlmsg_free(socket_buffer);
++		return;
++	}
++
++	genlmsg_end(socket_buffer, msg_head);
++
++	/* genlmsg_multicast consumes socket_buffer; -ESRCH means no listeners. */
++	rc = genlmsg_multicast(&rekernel_genl_family, socket_buffer, 0, 0, GFP_KERNEL);
++	if (rc && rc != -ESRCH) {
++#ifdef CONFIG_REKERNEL_DEBUG
++		pr_err("Re-Kernel: genlmsg_multicast failed, rc=%d\n", rc);
++#endif
++	}
++}
++#endif /* CONFIG_REKERNEL_GENL */
++
++/* ---- Legacy Raw Netlink transport (units 22-25 + /proc/rekernel) ---- */
++#ifdef CONFIG_REKERNEL_LEGACY_NETLINK
++#define NETLINK_REKERNEL_MAX	26
++#define NETLINK_REKERNEL_MIN	22
++
++static struct sock *netlink_socket;
++static int netlink_unit = NETLINK_REKERNEL_MIN;
++#ifdef CONFIG_PROC_FS
++static DEFINE_MUTEX(rekernel_proc_mutex);
++static struct proc_dir_entry *rekernel_dir;
++static struct proc_dir_entry *rekernel_unit_entry;
++static struct proc_dir_entry *rekernel_version_entry;
++
++static void rekernel_remove_proc(void)
++{
++	mutex_lock(&rekernel_proc_mutex);
++	if (rekernel_unit_entry) {
++		proc_remove(rekernel_unit_entry);
++		rekernel_unit_entry = NULL;
++	}
++	if (rekernel_version_entry) {
++		proc_remove(rekernel_version_entry);
++		rekernel_version_entry = NULL;
++	}
++	if (rekernel_dir) {
++		proc_remove(rekernel_dir);
++		rekernel_dir = NULL;
++	}
++	mutex_unlock(&rekernel_proc_mutex);
++}
++
++static int rekernel_unit_show(struct seq_file *m, void *v)
++{
++	seq_printf(m, "%d\n", netlink_unit);
++	return 0;
++}
++
++static int rekernel_unit_open(struct inode *inode, struct file *file)
++{
++	return single_open(file, rekernel_unit_show, NULL);
++}
++
++static int rekernel_version_show(struct seq_file *m, void *v)
++{
++	seq_printf(m, "%s\n", REKERNEL_MAJOR_VERSION);
++	return 0;
++}
++
++static int rekernel_version_open(struct inode *inode, struct file *file)
++{
++	return single_open(file, rekernel_version_show, NULL);
++}
++
++#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 6, 0)
++static const struct proc_ops rekernel_unit_fops = {
++	.proc_open    = rekernel_unit_open,
++	.proc_read    = seq_read,
++	.proc_lseek   = seq_lseek,
++	.proc_release = single_release,
++};
++
++static const struct proc_ops rekernel_version_fops = {
++	.proc_open    = rekernel_version_open,
++	.proc_read    = seq_read,
++	.proc_lseek   = seq_lseek,
++	.proc_release = single_release,
++};
++#else
++static const struct file_operations rekernel_unit_fops = {
++	.open    = rekernel_unit_open,
++	.read    = seq_read,
++	.llseek  = seq_lseek,
++	.release = single_release,
++};
++
++static const struct file_operations rekernel_version_fops = {
++	.open    = rekernel_version_open,
++	.read    = seq_read,
++	.llseek  = seq_lseek,
++	.release = single_release,
++};
++#endif
++#endif /* CONFIG_PROC_FS */
++
++static void netlink_rcv_msg(struct sk_buff *socket_buffer)
++{
++	struct nlmsghdr *nlhdr;
++	struct rekernel_cmd *cmd;
++	const char *umsg;
++	int payload_len;
++
++	if (!socket_buffer || socket_buffer->len < nlmsg_total_size(0))
++		return;
++
++	nlhdr = nlmsg_hdr(socket_buffer);
++	payload_len = nlmsg_len(nlhdr);
++	if (payload_len <= 0)
++		return;
++
++	umsg = nlmsg_data(nlhdr);
++
++	/* Legacy v8.x/librekernel string command: "#proc_remove" */
++	if (payload_len >= 12 && !memcmp(umsg, "#proc_remove", 12)) {
++#ifdef CONFIG_PROC_FS
++		rekernel_remove_proc();
++#endif
++		return;
++	}
++
++	if (payload_len < (int)sizeof(struct rekernel_cmd))
++		return;
++
++	cmd = (struct rekernel_cmd *)umsg;
++
++#ifdef CONFIG_REKERNEL_DEBUG
++	pr_info("Re-Kernel_netlink recv cmd type=%d\n", cmd->type);
++#endif
++
++	switch (cmd->type) {
++	case REKERNEL_CMD_REMOVE_PROC:
++#ifdef CONFIG_PROC_FS
++		rekernel_remove_proc();
++#endif
++		break;
++	case REKERNEL_CMD_ADD_MONITOR_NET:
++	case REKERNEL_CMD_DEL_MONITOR_NET:
++	{
++		struct rekernel_monitor_net_args *args;
++		uid_t muid;
++
++		if (payload_len < (int)(sizeof(struct rekernel_cmd) +
++					sizeof(struct rekernel_monitor_net_args))) {
++#ifdef CONFIG_REKERNEL_DEBUG
++			pr_warn("Re-Kernel monitorNet error: payload too small\n");
++#endif
 +			break;
 +		}
++		args = (struct rekernel_monitor_net_args *)((char *)cmd + sizeof(struct rekernel_cmd));
++		muid = (uid_t)args->uid;
++#ifdef CONFIG_REKERNEL_DEBUG
++		pr_info("Re-Kernel %sMonitorNet uid=%u\n",
++			cmd->type == REKERNEL_CMD_DEL_MONITOR_NET ? "del" : "", muid);
++#endif
++		if (cmd->type == REKERNEL_CMD_DEL_MONITOR_NET)
++			net_uid_del(muid);
++		else
++			net_uid_add(muid);
++		break;
 +	}
-+	rtnl_unlock();
++	default:
++#ifdef CONFIG_REKERNEL_DEBUG
++		pr_warn("Re-Kernel unknown cmd type=%d\n", cmd->type);
++#endif
++		break;
++	}
++}
 +
-+	if (rc != LINE_SUCCESS) {
-+		unregister_netfilter();
++static struct netlink_kernel_cfg rekernel_legacy_cfg = {
++	.input = netlink_rcv_msg,
++};
++
++static void rekernel_legacy_send(const char *packet_buffer, uint16_t len)
++{
++	struct sk_buff *socket_buffer;
++	struct nlmsghdr *netlink_hdr;
++
++	if (!netlink_socket)
++		return;
++
++	socket_buffer = nlmsg_new(len, GFP_KERNEL);
++	if (!socket_buffer) {
++#ifdef CONFIG_REKERNEL_DEBUG
++		pr_err("Re-Kernel: legacy netlink alloc failure!\n");
++#endif
++		return;
++	}
++
++	netlink_hdr = nlmsg_put(socket_buffer, 0, 0, netlink_unit, len, 0);
++	if (!netlink_hdr) {
++#ifdef CONFIG_REKERNEL_DEBUG
++		pr_err("Re-Kernel: legacy nlmsg_put failure!\n");
++#endif
++		nlmsg_free(socket_buffer);
++		return;
++	}
++
++	memcpy(nlmsg_data(netlink_hdr), packet_buffer, len);
++	netlink_unicast(netlink_socket, socket_buffer, USER_PORT, MSG_DONTWAIT);
++}
++#endif /* CONFIG_REKERNEL_LEGACY_NETLINK */
++
++static void rekernel_send_worker(struct work_struct *work)
++{
++	struct rekernel_msg_slot slot;
++	unsigned long flags;
++
++	for (;;) {
++		spin_lock_irqsave(&rk_ring_lock, flags);
++		if (rk_ring_tail == rk_ring_head) {
++			spin_unlock_irqrestore(&rk_ring_lock, flags);
++			break;
++		}
++		slot = rk_ring[rk_ring_tail & REKERNEL_RING_MASK];
++		rk_ring_tail++;
++		spin_unlock_irqrestore(&rk_ring_lock, flags);
++
++#ifdef CONFIG_REKERNEL_GENL
++		rekernel_genl_send(slot.data, slot.len);
++#endif
++#ifdef CONFIG_REKERNEL_LEGACY_NETLINK
++		rekernel_legacy_send(slot.data, slot.len);
++#endif
++	}
++}
++
++bool rekernel_netlink_ready(void)
++{
++	if (!rk_send_wq)
++		return false;
++#ifdef CONFIG_REKERNEL_GENL
++	if (rekernel_genl_registered)
++		return true;
++#endif
++#ifdef CONFIG_REKERNEL_LEGACY_NETLINK
++	if (netlink_socket != NULL)
++		return true;
++#endif
++	return false;
++}
++
++int sendMessage(const char *packet_buffer, uint16_t len)
++{
++	unsigned long flags;
++	struct rekernel_msg_slot *slot;
++
++	if (!rekernel_netlink_ready() || !packet_buffer || !len)
++		return LINE_ERROR;
++
++	if (len >= PACKET_SIZE)
++		len = PACKET_SIZE - 1;
++
++	spin_lock_irqsave(&rk_ring_lock, flags);
++	if (rk_ring_head - rk_ring_tail >= REKERNEL_RING_SIZE) {
++		spin_unlock_irqrestore(&rk_ring_lock, flags);
++		return LINE_ERROR;
++	}
++	slot = &rk_ring[rk_ring_head & REKERNEL_RING_MASK];
++	memcpy(slot->data, packet_buffer, len);
++	slot->data[len] = '\0';
++	slot->len = len;
++	rk_ring_head++;
++	spin_unlock_irqrestore(&rk_ring_lock, flags);
++
++	queue_work(rk_send_wq, &rk_send_work);
++	return LINE_SUCCESS;
++}
++
++int rekernel_netlink_start(void)
++{
++	bool any_ready = false;
++
++	rk_send_wq = alloc_workqueue("rekernel_wq",
++				     WQ_UNBOUND | WQ_HIGHPRI | WQ_MEM_RECLAIM, 1);
++	if (!rk_send_wq) {
++		pr_err("Re-Kernel: failed to allocate workqueue!\n");
++		return LINE_ERROR;
++	}
++	INIT_WORK(&rk_send_work, rekernel_send_worker);
++
++#ifdef CONFIG_REKERNEL_GENL
++	pr_info("Re:Kernel v%s | DEVELOPER: Sakion Team | GENL FAMILY: %s\n",
++		REKERNEL_MAJOR_VERSION, REKERNEL_GENL_FAMILY_NAME);
++#if LINUX_VERSION_CODE < KERNEL_VERSION(4, 10, 0)
++	if (genl_register_family_with_ops_groups(&rekernel_genl_family,
++						 rekernel_genl_ops,
++						 rekernel_genl_mcgrps) != 0) {
++#else
++	if (genl_register_family(&rekernel_genl_family) != 0) {
++#endif
++		pr_err("Failed to register Re:Kernel genl family!\n");
++	} else {
++		rekernel_genl_registered = true;
++		any_ready = true;
++		pr_info("Registered Re:Kernel genl family! ID: %d\n",
++			(int)rekernel_genl_family.id);
++	}
++#endif /* CONFIG_REKERNEL_GENL */
++
++#ifdef CONFIG_REKERNEL_LEGACY_NETLINK
++	pr_info("Re:Kernel v%s | DEVELOPER: Sakion Team | USER PORT: %d\n",
++		REKERNEL_MAJOR_VERSION, USER_PORT);
++	for (netlink_unit = NETLINK_REKERNEL_MIN;
++	     netlink_unit < NETLINK_REKERNEL_MAX; netlink_unit++) {
++		netlink_socket = netlink_kernel_create(&init_net, netlink_unit,
++						       &rekernel_legacy_cfg);
++		if (netlink_socket != NULL)
++			break;
++	}
++
++	if (netlink_socket == NULL) {
++		pr_err("Failed to create legacy Re:Kernel netlink server!\n");
++	} else {
++		any_ready = true;
++		pr_info("Created Re:Kernel legacy server! NETLINK UNIT: %d\n",
++			netlink_unit);
++#ifdef CONFIG_PROC_FS
++		mutex_lock(&rekernel_proc_mutex);
++		rekernel_dir = proc_mkdir("rekernel", NULL);
++		if (!rekernel_dir) {
++			pr_err("create /proc/rekernel failed!\n");
++		} else {
++			char buff[32];
++
++			scnprintf(buff, sizeof(buff), "%d", netlink_unit);
++			rekernel_unit_entry = proc_create(buff, 0644,
++							  rekernel_dir,
++							  &rekernel_unit_fops);
++			if (!rekernel_unit_entry) {
++				pr_err("create /proc/rekernel/%s failed!\n", buff);
++			} else {
++				rekernel_version_entry = proc_create("version", 0644,
++								     rekernel_dir,
++								     &rekernel_version_fops);
++			}
++		}
++		mutex_unlock(&rekernel_proc_mutex);
++#endif /* CONFIG_PROC_FS */
++	}
++#endif /* CONFIG_REKERNEL_LEGACY_NETLINK */
++
++	if (!any_ready) {
++		destroy_workqueue(rk_send_wq);
++		rk_send_wq = NULL;
 +		return LINE_ERROR;
 +	}
 +
 +	return LINE_SUCCESS;
 +}
 +
-+int __init rekernel_init(void)
++void rekernel_netlink_stop(void)
 +{
-+	start_rekernel_server();
-+	register_netfilter();
-+	return 0;
++	if (rk_send_wq) {
++		flush_workqueue(rk_send_wq);
++		destroy_workqueue(rk_send_wq);
++		rk_send_wq = NULL;
++	}
++
++#ifdef CONFIG_REKERNEL_GENL
++	if (rekernel_genl_registered) {
++		genl_unregister_family(&rekernel_genl_family);
++		rekernel_genl_registered = false;
++	}
++#endif
++
++#ifdef CONFIG_REKERNEL_LEGACY_NETLINK
++#ifdef CONFIG_PROC_FS
++	rekernel_remove_proc();
++#endif
++	if (netlink_socket) {
++		netlink_kernel_release(netlink_socket);
++		netlink_socket = NULL;
++	}
++#endif
 +}
-+
-+void rekernel_exit(void)
-+{
-+
-+}
-+
-+module_init(rekernel_init);
-+module_exit(rekernel_exit);
-+
-+MODULE_LICENSE("GPL");
-+MODULE_AUTHOR("Nep-Timeline & AlexLiuDev233");
-+MODULE_DESCRIPTION("Make tombstone users get a better experience.");
-diff --git a/drivers/net/rekernel/rekernel.h b/drivers/net/rekernel/rekernel.h
+diff --git a/drivers/net/rekernel/rekernel_signal.c b/drivers/net/rekernel/rekernel_signal.c
 new file mode 100644
-index 000000000000..e3b936d3a734
+index 000000000000..e6371ff86b51
 --- /dev/null
-+++ b/drivers/net/rekernel/rekernel.h
-@@ -0,0 +1,13 @@
-+#ifndef __RE_KERNEL_H
-+#define __RE_KERNEL_H
++++ b/drivers/net/rekernel/rekernel_signal.c
+@@ -0,0 +1,40 @@
++/*
++ * Copyright (c) Sakion Team. All rights reserved.
++ *
++ * File name: rekernel_signal.c
++ * Description: Re:Kernel signal event handler (v11.7 logic, NonGKI 3.18-5.4).
++ *              Called from kernel/signal.c do_send_sig_info() and dispatched
++ *              asynchronously through the netlink workqueue.
++ */
++#include <linux/signal.h>
++#include "rekernel_internal.h"
 +
-+#include <net/rekernel.h>
++void rekernel_signal_report(int sig, struct task_struct *killer,
++			    struct task_struct *dst)
++{
++	char binder_kmsg[PACKET_SIZE];
++	int len;
 +
-+#define NETLINK_REKERNEL_MAX	26
-+#define NETLINK_REKERNEL_MIN	22
-+#define USER_PORT				100
-+#define PACKET_SIZE				256
++	if (!dst || !killer)
++		return;
 +
-+extern struct net init_net;
++	if (sig != SIGKILL && sig != SIGTERM &&
++	    sig != SIGABRT && sig != SIGQUIT)
++		return;
 +
-+#endif /* __RE_KERNEL_H */
++	if (!rekernel_netlink_ready())
++		return;
++
++	if (!line_is_frozen(dst))
++		return;
++
++#ifdef CONFIG_REKERNEL_DEBUG
++	pr_info("[Re-Kernel] Process Signal! signal=%d\n", sig);
++#endif
++	len = scnprintf(binder_kmsg, sizeof(binder_kmsg),
++		"type=Signal,signal=%d,killer_pid=%d,killer=%d,dst_pid=%d,dst=%d;",
++		sig, task_tgid_nr(killer), task_uid(killer).val,
++		task_tgid_nr(dst), task_uid(dst).val);
++	sendMessage(binder_kmsg, len);
++}
++EXPORT_SYMBOL_GPL(rekernel_signal_report);
 diff --git a/include/net/rekernel.h b/include/net/rekernel.h
 new file mode 100644
-index 000000000000..942d4cb152ab
+index 000000000000..062bfc5690fa
 --- /dev/null
 +++ b/include/net/rekernel.h
-@@ -0,0 +1,34 @@
-+#ifndef __UAPI_LINUX_RE_KERNEL_H
-+#define __UAPI_LINUX_RE_KERNEL_H
+@@ -0,0 +1,49 @@
++#ifndef _NET_REKERNEL_H
++#define _NET_REKERNEL_H
 +
 +#include <linux/types.h>
-+#include <linux/cgroup.h>
-+#include <linux/freezer.h>
++#include <linux/sched.h>
 +
-+#define MIN_USERAPP_UID     10000
-+#define MAX_SYSTEM_UID      2000
-+#define RESERVE_ORDER       17
-+#define WARN_AHEAD_SPACE    (1 << RESERVE_ORDER)
-+#define INTERFACETOKEN_BUFF_SIZE        (140)
-+#define PARCEL_OFFSET                   (16) /* sync with the writeInterfaceToken */
-+#define LINE_ERROR                      (-1)
-+#define LINE_SUCCESS                    (0)
++struct binder_transaction_data;
++struct task_struct;
 +
-+enum report_type {
-+    BINDER,
-+    SIGNAL,
-+};
-+enum binder_type {
-+    REPLY,
-+    TRANSACTION,
-+    OVERFLOW,
-+};
++/* Stable UAPI value; older 3.18-4.19 headers may not define TF_UPDATE_TXN. */
++#ifndef REKERNEL_TF_UPDATE_TXN
++#define REKERNEL_TF_UPDATE_TXN	0x40
++#endif
 +
-+static inline bool frozen_task_group(struct task_struct* task) {
-+    return (cgroup_task_frozen(task) || cgroup_freezing(task));
++#ifdef CONFIG_REKERNEL
++extern void rekernel_binder_transaction(bool reply,
++		pid_t src_pid, struct task_struct *src,
++		pid_t dst_pid, struct task_struct *dst,
++		const struct binder_transaction_data *tr);
++extern void rekernel_binder_alloc_buf(pid_t target_pid,
++		size_t free_async_space, size_t needed_size, int is_async);
++extern void rekernel_signal_report(int sig,
++		struct task_struct *killer, struct task_struct *dst);
++extern bool rekernel_task_frozen(struct task_struct *task);
++#else
++static inline void rekernel_binder_transaction(bool reply,
++		pid_t src_pid, struct task_struct *src,
++		pid_t dst_pid, struct task_struct *dst,
++		const struct binder_transaction_data *tr)
++{
 +}
 +
-+extern void rekernel_report_no_binder_rpc_code(int type, pid_t src_pid, struct task_struct* src, pid_t dst_pid, struct task_struct* dst, bool oneway, char* rpc_name);
-+extern void rekernel_report(int reporttype, int type, pid_t src_pid, struct task_struct* src, pid_t dst_pid, struct task_struct* dst, bool oneway, char* rpc_name, __u32 code);
++static inline void rekernel_binder_alloc_buf(pid_t target_pid,
++		size_t free_async_space, size_t needed_size, int is_async)
++{
++}
 +
-+#endif /* __UAPI_LINUX_RE_KERNEL_H */
++static inline void rekernel_signal_report(int sig,
++		struct task_struct *killer, struct task_struct *dst)
++{
++}
++
++static inline bool rekernel_task_frozen(struct task_struct *task)
++{
++	return false;
++}
++#endif /* CONFIG_REKERNEL */
++
++#endif /* _NET_REKERNEL_H */
