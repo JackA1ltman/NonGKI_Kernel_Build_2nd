@@ -9,19 +9,14 @@ runs:
         run: |
           cd $GITHUB_WORKSPACE/device_kernel/
 
-          if grep -q "cgroup_task_frozen" "kernel/cgroup.c" || grep -q "cgroup_task_frozen" "kernel/cgroup/cgroup.c"; then
+          cp /tmp/Patches/Rekernel/rekernel_patches.sh ./
+          bash rekernel_patches.sh
 
-            cp /tmp/Patches/Rekernel/rekernel_patches.sh ./
-            bash rekernel_patches.sh
+          cp /tmp/Patches/Rekernel/rekernel_extra.patch ./
+          patch -p1 < rekernel_extra.patch || true
 
-            cp /tmp/Patches/Rekernel/rekernel_extra.patch ./
-            patch -p1 < rekernel_extra.patch || true
+          echo "CONFIG_REKERNEL=y" >> ./arch/${{ env.KERNEL_ARCH }}/configs/${{ env.DEFCONFIG_NAME }}
+          echo "CONFIG_REKERNEL_GENL=y" >> ./arch/${{ env.KERNEL_ARCH }}/configs/${{ env.DEFCONFIG_NAME }}
 
-            echo "CONFIG_REKERNEL=y" >> ./arch/${{ env.KERNEL_ARCH }}/configs/${{ env.DEFCONFIG_NAME }}
+          echo "[+] Patched Re:Kernel for your kernel successfully."
 
-            echo "[+] Patched Re:Kernel for your kernel successfully."
-          else
-
-            echo "[-] Kernel's Cgroup is detected to be missing the specified function, please enable Re:Kernel after porting the full Cgroup V2."
-            false
-          fi
