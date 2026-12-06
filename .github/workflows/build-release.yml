@@ -109,7 +109,7 @@ jobs:
           # Get KernelSU version
           git clone -b master https://github.com/RexxSU/KernelSU.git KernelSU-xxKSU
           KSU_XXKSU_VERSION=$(cd KernelSU-xxKSU && expr $(/usr/bin/git rev-list --count HEAD) + 30000 - 82)
-          git clone -b main https://github.com/rsuntk/KernelSU.git KernelSU-rsuntk
+          git clone -b master https://github.com/rsuntk/KernelSU.git KernelSU-rsuntk
           KSU_RSUNTK_VERSION=$(cd KernelSU-rsuntk && expr $(/usr/bin/git rev-list --count HEAD) + 29971)
           git clone -b builtin https://github.com/SukiSU-Nova/SukiSU-Nova.git KernelSU-SukiSU-Nova
           KSU_SUKISU_ULTRA_VERSION=$(cd KernelSU-SukiSU-Nova && expr $(/usr/bin/git rev-list --count HEAD) + 40000 - 2815)
