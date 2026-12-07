@@ -127,13 +127,6 @@ jobs:
     uses: ./.github/workflows/build-redmi-k20pro-miui-a11.yml
     secrets: inherit
 
-  build-redmi-k30ultra-aosp-a14:
-    name: "Xiaomi Redmi K30 Ultra (AOSP Based A14)"
-    strategy:
-      fail-fast: true
-    uses: ./.github/workflows/build-redmi-k30ultra-aosp-a14.yml
-    secrets: inherit
-
   build-redmi-note7-aosp-a15:
     name: "Xiaomi Redmi Note 7 (AOSP Based A15)"
     strategy:
