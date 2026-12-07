@@ -268,15 +268,41 @@ runs:
             ;;
         esac
 
+    - name: Compute Clang Cache Key
+      if: env.CACHE_CLANG == 'true' && env.CLANG_SOURCE != ''
+      id: clang-key
+      shell: bash
+      run: |
+        set -euo pipefail
+        URL_HASH=$(printf '%s' "$CLANG_SOURCE" | sha256sum | cut -c1-16)
+        REV="static"
+
+        case "$CLANG_SOURCE" in
+          *.git|*android.googlesource.com*)
+            BRANCH="${CLANG_BRANCH:-HEAD}"
+            REV=$(git ls-remote "$CLANG_SOURCE" "refs/heads/$BRANCH" "refs/tags/$BRANCH" 2>/dev/null \
+              | awk 'NR==1 { print substr($1, 1, 12) }' || true)
+            REV="${REV:-$BRANCH}"
+            ;;
+          *antman*)
+            # Bump this if you change the antman -S=... tag below
+            REV="antman-10032024"
+            ;;
+        esac
+
+        echo "key=clang-${URL_HASH}-${REV}" >> "$GITHUB_OUTPUT"
+
     - name: Cache Clang Toolchain
-      if: env.CLANG_SOURCE != ''
+      if: env.CACHE_CLANG == 'true' && env.CLANG_SOURCE != ''
       id: cache-clang
       uses: actions/cache@v5
       with:
         path: clang-custom
-        key: clang-${{ env.CLANG_SOURCE }}-${{ env.CLANG_BRANCH }}
+        key: ${{ steps.clang-key.outputs.key }}
 
     - name: Set Compile Environment
+      env:
+        CLANG_CACHE_HIT: ${{ steps.cache-clang.outputs.cache-hit }}
       shell: bash
       run: |
         set -euo pipefail
@@ -286,51 +312,61 @@ runs:
           local url="$1"
           local branch="$2"
           local dest="$3"
+          local tmp_dest="${dest}.tmp.$$"
+
+          cleanup() {
+            rm -rf "$tmp_dest" "${tmp_dest}.tar.gz" "${tmp_dest}.tar.xz" "${tmp_dest}.zip"
+          }
+          trap cleanup EXIT
+          rm -rf "$tmp_dest" "$dest"
 
           case "$url" in
             *.git)
-              git clone "$url" -b "$branch" "$dest" --depth=1
+              git clone "$url" -b "$branch" "$tmp_dest" --depth=1
+              rm -rf "$tmp_dest/.git"
               ;;
             *.tar.gz)
-              "$CURLX" "$url" "${dest}.tar.gz"
-              mkdir -p "$dest"
-              tar -C "$dest/" -zxf "${dest}.tar.gz"
-              rm -f "${dest}.tar.gz"
+              "$CURLX" "$url" "${tmp_dest}.tar.gz"
+              mkdir -p "$tmp_dest"
+              tar -C "$tmp_dest/" -zxf "${tmp_dest}.tar.gz"
               ;;
             *.tar.xz|*.xz)
-              "$CURLX" "$url" "${dest}.tar.xz"
-              mkdir -p "$dest"
-              tar -C "$dest/" -xf "${dest}.tar.xz" --strip-components=1
-              rm -f "${dest}.tar.xz"
+              "$CURLX" "$url" "${tmp_dest}.tar.xz"
+              mkdir -p "$tmp_dest"
+              tar -C "$tmp_dest/" -xf "${tmp_dest}.tar.xz" --strip-components=1
               ;;
             *.zip)
-              "$CURLX" "$url" "${dest}.zip"
-              mkdir -p "$dest"
-              unzip -q "${dest}.zip" -d "$dest/"
-              rm -f "${dest}.zip"
+              "$CURLX" "$url" "${tmp_dest}.zip"
+              mkdir -p "$tmp_dest"
+              unzip -q "${tmp_dest}.zip" -d "$tmp_dest/"
               ;;
             *antman*)
-              mkdir -p "$dest"
+              mkdir -p "$tmp_dest"
               (
-                cd "$dest"
+                cd "$tmp_dest"
                 "$CURLX" "$url" antman
                 chmod +x antman
                 bash antman -S=10032024
               )
               ;;
             *android.googlesource.com*)
-              git clone "$url" -b "$branch" "$dest" --depth=1
+              git clone "$url" -b "$branch" "$tmp_dest" --depth=1
+              rm -rf "$tmp_dest/.git"
               local subdir
-              subdir=$(find "$dest" -maxdepth 1 -type d -name 'clang-r*' | head -n 1 || true)
+              subdir=$(find "$tmp_dest" -maxdepth 1 -type d -name 'clang-r*' | head -n 1 || true)
               if [ -n "$subdir" ]; then
-                mv "$subdir"/* "$dest/"
+                mv "$subdir"/* "$tmp_dest/"
               fi
               ;;
             *)
               echo "::error::Invalid toolchain link: $url"
-              exit 1
+              return 1
               ;;
           esac
+
+          mv "$tmp_dest" "$dest"
+          cleanup
+          trap - EXIT
         }
 
         # Configure GCC
@@ -357,10 +393,11 @@ runs:
         # Configure Clang
         if [[ -z "${CLANG_SOURCE:-}" ]]; then
           echo "[-] Clang is not configured, skipped."
-        elif [[ -d "clang-custom/bin" ]]; then
+        elif [[ "${CLANG_CACHE_HIT:-}" == "true" ]]; then
           echo "[+] Restored Clang from cache, skipping download."
         else
           echo "::group::[+] Getting Clang..."
           fetch_toolchain "$CLANG_SOURCE" "${CLANG_BRANCH:-}" "clang-custom"
+          test -x "clang-custom/bin/clang" || { rm -rf clang-custom; echo "::error::Clang binary missing after download"; exit 1; }
           echo "::endgroup::"
         fi
