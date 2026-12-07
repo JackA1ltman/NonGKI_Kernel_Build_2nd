@@ -88,6 +88,7 @@ env:
   MERGE_CONFIG_FILES: "vendor/debugfs.config,vendor/lahaina_QGKI.config"
 
   FREE_MORE_SPACE: "false" # if u want get more space, enabled it.
+  PREFER_THINLTO: "true" # Prefer ThinLTO over Full LTO when supported (skips non-LTO/unsupported kernels).
 
 jobs:
   build-kernel:
