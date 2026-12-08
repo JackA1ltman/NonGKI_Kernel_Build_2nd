@@ -1,0 +1,135 @@
+name: lemonades kernel
+
+# Build the source XNU kernel for the OnePlus 9R (lemonades) on a macOS
+# runner and upload kernel.macho as an artifact. The firmware and boot image
+# build on Linux (see docs/BUILD.md); only the kernel needs macOS.
+
+on:
+  workflow_dispatch:
+    inputs:
+      profile:
+        description: Kernel profile (bringup/tools/build_lemonades_xnu.py)
+        type: choice
+        options:
+          - phone
+          - qemu
+        default: phone
+      stage:
+        description: Build stage
+        type: choice
+        options:
+          - all
+          - bootstrap
+          - libraries
+          - kernel
+        default: all
+      crypto_bootstrap:
+        description: Crypto provider mode (source seals the POST HMAC; prelinked defers init to the donor OSKext startup)
+        type: choice
+        options:
+          - prelinked
+          - source
+        default: prelinked
+      pmgr:
+        description: PMGR service integration (required by AMFI ConfigurationSettings)
+        type: boolean
+        default: true
+      storage:
+        description: Native UFS bring-up (ufs driver probe; the QEMU-qualified owner-root binding stays a later stage)
+        type: boolean
+        default: false
+      verified_root:
+        description: Link the VerifiedRoot provider with only the owner key; signed envelopes come from the userdata image
+        type: boolean
+        default: false
+      screen_diagnostics:
+        description: Draw the lemonades boot-progress stage page on the panel (last stage, procs, root state)
+        type: boolean
+        default: false
+      systemos:
+        description: Mount the signed SystemOS volume read-only as the union root (dyld shared cache)
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  kernel:
+    runs-on: macos-26
+    timeout-minutes: 120
+    env:
+      UNIXNU_UNIQUE_CHIP_ID: ${{ secrets.UNIXNU_UNIQUE_CHIP_ID }}
+    steps:
+      - name: Check out the device repository
+        uses: actions/checkout@v4
+        with:
+          path: device
+
+      - name: Check out the pinned sources
+        run: |
+          PIN_UNIXNU=$(python3 -c "import json;print(json.load(open('device/source-lock.json'))['UniXNU'])")
+          PIN_SHENG=$(python3 -c "import json;print(json.load(open('device/source-lock.json'))['UniXNU-sheng'])")
+          git clone https://github.com/UniXNU/UniXNU UniXNU
+          git -C UniXNU checkout "$PIN_UNIXNU"
+          git -C UniXNU submodule update --init --recursive
+          git clone https://github.com/UniXNU/UniXNU-sheng UniXNU-sheng
+          git -C UniXNU-sheng checkout "$PIN_SHENG"
+          # The setup tool pins every source; the uefi checkout is only a
+          # workspace dependency for the kernel stage.
+          PIN_UEFI=$(python3 -c "import json;print(json.load(open('device/source-lock.json'))['uefi-lemonades'])")
+          git clone https://github.com/${{ github.repository_owner }}/uefi-lemonades uefi-lemonades || \
+            git clone --depth 1 https://github.com/reAAAq/uefi-umi uefi-lemonades
+          git -C uefi-lemonades checkout "$PIN_UEFI" || true
+
+      - name: Install host tools
+        run: |
+          brew install llvm lld dtc mtools
+          echo "$(brew --prefix llvm)/bin" >> "$GITHUB_PATH"
+
+      - name: Set up the workspace
+        run: |
+          python3 device/bringup/setup-workspace.py \
+            --workspace work \
+            --unixnu UniXNU \
+            --uefi uefi-lemonades \
+            --sheng UniXNU-sheng
+
+      - name: Build the kernel
+        run: |
+          cd work
+          LEMONADES_SKIP_STORAGE_BINDING=1 LEMONADES_BASH_X=${{ inputs.storage && '1' || '0' }} \
+          LEMONADES_STORAGE_RECORD=${{ inputs.storage && 'storage-bindings-storage.json' || '' }} \
+          python3 tools/build_lemonades_xnu.py \
+            --stage "${{ inputs.stage || 'all' }}" \
+            --profile "${{ inputs.profile || 'phone' }}" \
+            --crypto-bootstrap "${{ inputs.crypto_bootstrap || 'prelinked' }}" \
+            ${{ inputs.pmgr && '--pmgr' || '' }} \
+            ${{ inputs.storage && '--native-ufs --early-trace' || '' }} \
+            ${{ inputs.verified_root && '--verified-root' || '' }} \
+            ${{ inputs.screen_diagnostics && '--screen-diagnostics --gic-diagnostics' || '' }} \
+            ${{ inputs.systemos && '--systemos' || '' }} \
+            -j 3
+
+      - name: Collect artifacts
+        if: always()
+        run: |
+          mkdir -p artifacts
+          find work/out -name "*.macho" -exec cp {} artifacts/ \; 2>/dev/null || true
+          find work/out -name "*.adt" -exec cp {} artifacts/ \; 2>/dev/null || true
+          find work/out -name "*.log" -exec cp {} artifacts/ \; 2>/dev/null || true
+
+      - name: Upload the kernel
+        uses: actions/upload-artifact@v4
+        with:
+          name: lemonades-kernel
+          path: artifacts/
+          if-no-files-found: error
+
+      - name: Upload the full log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: lemonades-kernel-log
+          path: work/out/**/*.log
+          if-no-files-found: ignore
