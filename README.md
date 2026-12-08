@@ -1,7 +1,7 @@
 <h2 align="center">Non-GKI Kernel Build</h2>
 
 <p align="center">
-  English | <a href="README_cn.md">中文说明</a> | <a href="Supported_list.md">Supported List</a> | <a href="https://github.com/JackA1ltman/NonGKI_Kernel_Build_2nd/wiki">Wiki</a> | <a href="https://t.me/+9XqfxcDtpkM2ZGE1">Telegram Group</a>
+  English | <a href="README_cn.md">中文说明</a> | <a href="Supported_list.md">Supported List</a> | <a href="https://github.com/JackA1ltman/NonGKI_Kernel_Build_2nd/wiki">Wiki</a> | <a href="https://t.me/+F6v29fKeXrUyYjI1">Telegram Group</a>
 </p>
 <p align="center">
   <img alt="GitHub Actions Workflow Status" src="https://img.shields.io/github/actions/workflow/status/JackA1ltman/NonGKI_Kernel_Build_2nd/build-release.yml?branch=mainline&style=for-the-badge"> <img alt="GitHub Downloads (all assets, latest release)" src="https://img.shields.io/github/downloads/JackA1ltman/NonGKI_Kernel_Build_2nd/latest/total?style=for-the-badge">
@@ -73,7 +73,8 @@ It also aims to provide an easier compilation process using **GitHub Actions**, 
   - [rsuntk](https://github.com/rsuntk/KernelSU) - @rsuntk
     - [rsuntk-SUSFS](https://github.com/cyberc3dr/KernelSU) - @cyberc3dr
   - [xxKSU](https://github.com/backslashxx/KernelSU) - @backslashxx
-  - [SukiSU-Ultra](https://github.com/SukiSU-Ultra/SukiSU-Ultra) - @ShirkNeko
+    - [RexxSU](https://github.com/RexxSU/KernelSU) - @midori01
+  - [SukiSU-Nova](https://github.com/SukiSU-Nova/SukiSU-Nova) - @ShirkNeko
     - [BakaSU](https://github.com/Baka-SU/BakaSU) - @BakaSU Development
       - [ReSukiSU_CI](https://github.com/cctv18/ReSukiSU_CI) - @cctv18
   - [Next](https://github.com/KernelSU-Next/KernelSU-Next) - @rifsxd
@@ -82,4 +83,6 @@ It also aims to provide an easier compilation process using **GitHub Actions**, 
 - [Baseband Guard](https://github.com/vc-teahouse/Baseband-guard) - @秋刀鱼
 - [Droidspaces](https://github.com/ravindu644/Droidspaces-OSS) - @ravindu644
 - [NoMount](https://github.com/maxsteeel/nomount) - @maxsteeel
+- [fgetpriority](https://github.com/aerath-stuff/fgetpriority) - @aerath-stuff
+- [VPNHide Next](https://github.com/soranerai/vpnhide_next) - @soranerai
 - And to more open-source kernel authors.
