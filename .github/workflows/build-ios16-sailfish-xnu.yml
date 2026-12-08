@@ -9,6 +9,11 @@ on:
       keep_going:
         description: make -k (collect all compile errors in one run)
         default: "true"
+  push:
+    branches: [testing]
+    paths:
+      - ".github/workflows/build-ios16-sailfish-xnu.yml"
+      - "ios-sailfish/xnu/patches/**"
 
 concurrency:
   group: ios16-sailfish-xnu-${{ github.ref }}
