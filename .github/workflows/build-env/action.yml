@@ -1,550 +1,403 @@
 name: 'Set up the system environment for compilation.'
+description: 'Detects OS, frees disk space if requested, installs build dependencies, and configures GCC/Clang toolchains.'
 
 runs:
   using: 'composite'
   steps:
-      - name: Output System OS
-        shell: bash
-        run: |
-          title() {
-              echo -e "\033[1;36m"
-              echo "╔════════════════════════════════════════════════════════════════════╗"
-              echo "║                         $1                         ║"
-              echo "╚════════════════════════════════════════════════════════════════════╝"
-              echo -e "\033[1;36m"
-          }
+    - name: Output System OS
+      shell: bash
+      run: |
+        title() {
+          echo -e "\033[1;36m"
+          echo "╔════════════════════════════════════════════════════════════════════╗"
+          echo "║                         $1                         ║"
+          echo "╚════════════════════════════════════════════════════════════════════╝"
+          echo -e "\033[0m"
+        }
 
-          footer(){
-              echo -e "\033[1;36m"
-              echo "╔════════════════════════════════════════════════════════════════════╗"
-              echo "║                                                                    ║"
-              echo "╚════════════════════════════════════════════════════════════════════╝"
-              echo -e "\033[1;36m"
-          }
+        footer() {
+          echo -e "\033[1;36m"
+          echo "╔════════════════════════════════════════════════════════════════════╗"
+          echo "║                                                                    ║"
+          echo "╚════════════════════════════════════════════════════════════════════╝"
+          echo -e "\033[0m"
+        }
 
-          context() {
-              echo -e "\033[0m $1: \033[1;37m$2\033[0m"
-          }
+        context() {
+          echo -e "\033[0m $1: \033[1;37m$2\033[0m"
+        }
 
-          . /etc/os-release
+        . /etc/os-release
 
-          title "System Information"
-          context "OS" "$PRETTY_NAME"
-          context "User" "$(whoami)"
-          context "Current Folder" "$(pwd)"
-          context "Shell" "$SHELL"
+        title "System Information"
+        context "OS" "$PRETTY_NAME"
+        context "User" "$(whoami)"
+        context "Current Folder" "$(pwd)"
+        context "Shell" "$SHELL"
+        footer
 
-          footer
+    - name: Check System OS
+      shell: bash
+      run: |
+        set -euo pipefail
+        . /etc/os-release
 
-      - name: Check System OS
-        shell: bash
-        run: |
-          . /etc/os-release
+        if [ "$ID" = "ubuntu" ]; then
+          case "$VERSION_ID" in
+            20.04) echo "SYSTEM_VERSION=oldest" >> "$GITHUB_ENV" ;;
+            22.04) echo "SYSTEM_VERSION=older" >> "$GITHUB_ENV" ;;
+            24.04) echo "SYSTEM_VERSION=newer" >> "$GITHUB_ENV" ;;
+            26.04) echo "SYSTEM_VERSION=latest" >> "$GITHUB_ENV" ;;
+            *)
+              echo "::error::Unsupported Ubuntu version: $VERSION_ID"
+              exit 1
+              ;;
+          esac
+        elif [ "$ID" = "arch" ]; then
+          echo "SYSTEM_VERSION=arch" >> "$GITHUB_ENV"
+        else
+          echo "::error::Unsupported OS: $PRETTY_NAME"
+          exit 1
+        fi
 
-          if [ "$ID" = "ubuntu" ]; then
-              if [ "$VERSION_ID" = "20.04" ]; then
-                  echo "SYSTEM_VERSION=oldest" >> $GITHUB_ENV
-              elif [ "$VERSION_ID" = "22.04" ]; then
-                  echo "SYSTEM_VERSION=older" >> $GITHUB_ENV
-              elif [ "$VERSION_ID" = "24.04" ]; then
-                  echo "SYSTEM_VERSION=newer" >> $GITHUB_ENV
-              elif [ "$VERSION_ID" = "26.04" ]; then
-                  echo "SYSTEM_VERSION=latest" >> $GITHUB_ENV
-              else
-                  echo "[-] Not supported ubuntu version: $VERSION_ID."
-                  false
-              fi
-          elif [ "$ID" = "arch" ]; then
-              echo "SYSTEM_VERSION=arch" >> $GITHUB_ENV
+    - name: Free Disk Space (Ubuntu)
+      if: env.FREE_MORE_SPACE == 'true' && (env.SYSTEM_VERSION == 'older' || env.SYSTEM_VERSION == 'newer' || env.SYSTEM_VERSION == 'latest')
+      uses: jlumbroso/free-disk-space@main
+      with:
+        preinstalled-runtimes: true
+        android: false
+        dotnet: true
+        haskell: true
+        large-packages: true
+        docker-images: true
+        swap-storage: true
+
+    - name: Remove useless tools
+      if: env.SYSTEM_VERSION == 'older' || env.SYSTEM_VERSION == 'newer' || env.SYSTEM_VERSION == 'latest'
+      shell: bash
+      run: |
+        sudo rm -rf /opt/hostedtoolcache
+        df -h
+
+    - name: Move Patch and Tools
+      shell: bash
+      run: |
+        set -euo pipefail
+        mv "$GITHUB_WORKSPACE/Patches" /tmp/
+        mv "$GITHUB_WORKSPACE/Bin" /tmp/
+        chmod +x /tmp/Bin/curlx.sh
+        echo "CURLX=/tmp/Bin/curlx.sh" >> "$GITHUB_ENV"
+        cp /tmp/Bin/found_gcc.sh ./
+
+    - name: Install necessary packages
+      shell: bash
+      run: |
+        set -euo pipefail
+        export DEBIAN_FRONTEND=noninteractive
+        SUDO=""
+        [ "$(id -u)" -ne 0 ] && SUDO="sudo"
+
+        install_mkdtbo() {
+          git clone --depth=1 https://android.googlesource.com/platform/system/libufdt "$GITHUB_WORKSPACE/mkdtbo"
+          mv "$GITHUB_WORKSPACE/mkdtbo/utils/src/"* "$GITHUB_WORKSPACE/mkdtbo/"
+          chmod +x "$GITHUB_WORKSPACE/mkdtbo/mkdtboimg.py"
+          $SUDO ln -sfn "$GITHUB_WORKSPACE/mkdtbo/mkdtboimg.py" /usr/bin/mkdtboimg
+          $SUDO ln -sfn "$GITHUB_WORKSPACE/mkdtbo/mkdtboimg.py" /usr/bin/mkdtimg
+          test -x /usr/bin/mkdtimg
+        }
+
+        build_coccinelle() {
+          echo "::group::[+] Starting build coccinelle..."
+          $SUDO apt install -y pkg-config ocaml-nox ocaml-findlib autoconf libpcre3-dev python3-dev menhir libparmap-ocaml-dev libpcre-ocaml-dev
+          "$CURLX" "https://github.com/coccinelle/coccinelle/archive/refs/tags/1.3.0.tar.gz" "coccinelle.tar.gz"
+          tar zxf coccinelle.tar.gz
+          (
+            cd coccinelle-1.3.0
+            ./autogen
+            ./configure
+            make -j"$(nproc)"
+            $SUDO make install
+          )
+          rm -rf coccinelle-1.3.0 coccinelle.tar.gz
+          echo "::endgroup::"
+          echo "[+] Coccinelle is installed."
+        }
+
+        install_libtinfo5_deb() {
+          "$CURLX" "https://security.ubuntu.com/ubuntu/pool/universe/n/ncurses/libtinfo5_6.3-2_amd64.deb" "libtinfo5.deb"
+          $SUDO apt install -y ./libtinfo5.deb
+          rm -f libtinfo5.deb
+        }
+
+        setup_python_ubuntu() {
+          if [ "$PYTHON_VERSION" = "3" ]; then
+            $SUDO apt install -y python3
+            $SUDO ln -sfn /usr/bin/python3 /usr/bin/python
+          elif [ "$PYTHON_VERSION" = "2" ]; then
+            if [ "$SYSTEM_VERSION" = "oldest" ] || [ "$SYSTEM_VERSION" = "older" ]; then
+              $SUDO apt install -y python2
+              $SUDO ln -sfn /usr/bin/python2.7 /usr/bin/python
+            else
+              echo "::group::[+] Starting build Python 2..."
+              wget https://www.python.org/ftp/python/2.7.18/Python-2.7.18.tgz
+              tar -xf Python-2.7.18.tgz
+              (
+                cd Python-2.7.18
+                ./configure
+                make -j"$(nproc)"
+                $SUDO make install
+              )
+              curl -fsSL https://bootstrap.pypa.io/pip/2.7/get-pip.py -o get-pip.py
+              $SUDO python2.7 get-pip.py
+              $SUDO update-alternatives --install /usr/bin/python python /usr/local/bin/python2.7 1
+              rm -rf Python-2.7.18 Python-2.7.18.tgz get-pip.py
+              echo "::endgroup::"
+            fi
           else
-              echo "[-] Not supported system os: $PRETTY_NAME."
-              false
+            echo "::error::Invalid PYTHON_VERSION: '$PYTHON_VERSION'. Expected '2' or '3'."
+            exit 1
           fi
+          echo "[+] Python version: $(python -V 2>&1)"
+        }
 
-      - name: Free Disk Space (Ubuntu)
-        if: env.FREE_MORE_SPACE == 'true' && env.SYSTEM_VERSION == 'newer' || env.SYSTEM_VERSION == 'older'
-        uses: jlumbroso/free-disk-space@main
-        with:
-          # this might remove tools that are actually needed,
-          # if set to "true" but frees about 6 GB
-          preinstalled-runtimes: true
-
-          # all of these default to true, but feel free to set to
-          # "false" if necessary for your workflow
-          android: false
-          dotnet: true
-          haskell: true
-          large-packages: true
-          docker-images: true
-          swap-storage: true
-
-      - name: Remove useless tools
-        if: env.SYSTEM_VERSION == 'newer' || env.SYSTEM_VERSION == 'older'
-        shell: bash
-        run: |
-          sudo rm -rf /opt/hostedtoolcache
-          df -h
-
-      - name: Move Patch and Tools
-        shell: bash
-        run: |
-          # Move patch folder to tmp
-          mv $GITHUB_WORKSPACE/Patches /tmp/
-
-          # Set curlx
-          mv $GITHUB_WORKSPACE/Bin /tmp/
-          chmod 777 /tmp/Bin/curlx.sh
-          echo "CURLX=/tmp/Bin/curlx.sh" >> $GITHUB_ENV
-
-          # Copy Shell
-          cp /tmp/Bin/found_gcc.sh ./
-
-      - name: Install necessary packages
-        shell: bash
-        run: |
-          if [ "${{ env.SYSTEM_VERSION }}" == "oldest" ]; then
-            # Tzdata
-            TZ=America/Los_Angeles
-            ln -snf "/usr/share/zoneinfo/$TZ" /etc/localtime
-            echo "$TZ" > /etc/timezone
-            echo "[+] Timezone has been set."
-
-            echo "::group::[+] Starting install base packages..."
-            apt-get update
-            apt-get install git ccache automake flex lzop bison gperf build-essential zip curl zlib1g-dev g++-multilib libxml2-utils bzip2 libbz2-dev libbz2-1.0 libghc-bzlib-dev squashfs-tools pngcrush schedtool dpkg-dev liblz4-tool make optipng maven libssl-dev pwgen libswitch-perl policycoreutils minicom libxml-sax-base-perl libxml-simple-perl bc libc6-dev-i386 lib32ncurses5-dev libx11-dev lib32z-dev libgl1-mesa-dev xsltproc unzip device-tree-compiler wget curl cpio liblz4-tool lz4 libz3-4 elfutils -y
-            apt-get install p7zip p7zip-full -y
-            apt-get install libtinfo5 -y
-            echo "::endgroup::"
-            echo "[+] The base packages is installed."
-
-            # Install Coccinelle
-            echo "::group::[+] Starting build coccinelle..."
-            apt-get install pkg-config ocaml-nox ocaml-findlib autoconf libpcre3-dev python3-dev menhir libparmap-ocaml-dev libpcre-ocaml-dev -y
-            ${{ env.CURLX }} "https://github.com/coccinelle/coccinelle/archive/refs/tags/1.3.0.tar.gz" "coccinelle.tar.gz"
-            tar zxf coccinelle.tar.gz
-            cd coccinelle-1.3.0
-            ./autogen
-            ./configure
-            make
-            make install
-            echo "::endgroup::"
-            echo "[+] Coccinelle is installed."
-
-            # Get MKDTBO tool to System
-            git clone --depth=1 https://android.googlesource.com/platform/system/libufdt $GITHUB_WORKSPACE/mkdtbo
-            mv $GITHUB_WORKSPACE/mkdtbo/utils/src/* $GITHUB_WORKSPACE/mkdtbo/
-            chmod +x "$GITHUB_WORKSPACE/mkdtbo/mkdtboimg.py"
-            ln -sfn "$GITHUB_WORKSPACE/mkdtbo/mkdtboimg.py" /usr/bin/mkdtboimg
-            ln -sfn "$GITHUB_WORKSPACE/mkdtbo/mkdtboimg.py" /usr/bin/mkdtimg
-            test -x /usr/bin/mkdtimg
-            cd $GITHUB_WORKSPACE
-
-            if [ "${{ env.PYTHON_VERSION }}" == "3" ]; then
-                apt install python3 -y
-                rm -rf /usr/bin/python
-                ln -s /usr/bin/python3 /usr/bin/python
-                echo "[+] Python version: $(python -V)"
-
-            elif [ "${{ env.PYTHON_VERSION }}" == "2" ]; then
-                apt install python2 -y
-                rm -rf /usr/bin/python
-                ln -s /usr/bin/python2.7 /usr/bin/python
-                echo "[+] Python version: $(python -V)"
-
-            else
-                echo "[-] You need choose a vaild python version!"
-                false
-
+        case "$SYSTEM_VERSION" in
+          oldest|older)
+            if [ "$SYSTEM_VERSION" = "oldest" ]; then
+              TZ=America/Los_Angeles
+              $SUDO ln -snf "/usr/share/zoneinfo/$TZ" /etc/localtime
+              echo "$TZ" | $SUDO tee /etc/timezone > /dev/null
+              echo "[+] Timezone has been set."
             fi
 
-          elif [ "${{ env.SYSTEM_VERSION }}" == "older" ]; then
             echo "::group::[+] Starting install base packages..."
-            sudo apt-get update
-            sudo apt-get install git ccache automake flex lzop bison gperf build-essential zip curl zlib1g-dev g++-multilib libxml2-utils bzip2 libbz2-dev libbz2-1.0 libghc-bzlib-dev squashfs-tools pngcrush schedtool dpkg-dev liblz4-tool make optipng maven libssl-dev pwgen libswitch-perl policycoreutils minicom libxml-sax-base-perl libxml-simple-perl bc libc6-dev-i386 lib32ncurses5-dev libx11-dev lib32z-dev libgl1-mesa-dev xsltproc unzip device-tree-compiler wget curl cpio liblz4-tool lz4 libz3-4 elfutils -y
-            sudo apt-get install p7zip p7zip-full -y
-            sudo apt-get install libtinfo5 -y
+            $SUDO apt update
+            $SUDO apt install -y git ccache automake flex lzop bison gperf build-essential zip curl zlib1g-dev g++-multilib libxml2-utils bzip2 libbz2-dev libbz2-1.0 libghc-bzlib-dev squashfs-tools pngcrush schedtool dpkg-dev liblz4-tool make optipng maven libssl-dev pwgen libswitch-perl policycoreutils minicom libxml-sax-base-perl libxml-simple-perl bc libc6-dev-i386 lib32ncurses5-dev libx11-dev lib32z-dev libgl1-mesa-dev xsltproc unzip device-tree-compiler wget cpio lz4 libz3-4 elfutils p7zip p7zip-full libtinfo5
             echo "::endgroup::"
-            echo "[+] The base packages is installed."
 
-            # Install Coccinelle
-            echo "::group::[+] Starting build coccinelle..."
-            sudo apt-get install pkg-config ocaml-nox ocaml-findlib autoconf libpcre3-dev python3-dev menhir libparmap-ocaml-dev libpcre-ocaml-dev -y
-            ${{ env.CURLX }} "https://coccinelle.gitlabpages.inria.fr/website/distrib/coccinelle-1.3.tar.gz" "coccinelle.tar.gz"
-            tar zxf coccinelle.tar.gz
-            cd coccinelle-1.3
-            ./autogen
-            ./configure
-            make
-            sudo make install
+            build_coccinelle
+            install_mkdtbo
+            setup_python_ubuntu
+            ;;
+
+          newer|latest)
+            echo "::group::[+] Starting install base packages..."
+            $SUDO apt update
+            EXTRA_PKGS="liblz4-tool"
+            [ "$SYSTEM_VERSION" = "latest" ] && EXTRA_PKGS=""
+            $SUDO apt install -y git ccache automake flex lzop bison gperf build-essential zip curl zlib1g-dev g++-multilib libxml2-utils bzip2 libbz2-dev libbz2-1.0 libghc-bzlib-dev squashfs-tools pngcrush schedtool dpkg-dev make optipng maven libssl-dev pwgen libswitch-perl policycoreutils minicom libxml-sax-base-perl libxml-simple-perl bc libc6-dev-i386 libx11-dev lib32z-dev libgl1-mesa-dev xsltproc unzip device-tree-compiler cpio lz4 libz3-4 elfutils zstd libc6 binutils gcc g++ p7zip p7zip-full $EXTRA_PKGS
             echo "::endgroup::"
-            echo "[+] Coccinelle is installed."
 
-            # Get MKDTBO tool to System
-            git clone --depth=1 https://android.googlesource.com/platform/system/libufdt $GITHUB_WORKSPACE/mkdtbo
-            mv $GITHUB_WORKSPACE/mkdtbo/utils/src/* $GITHUB_WORKSPACE/mkdtbo/
-            chmod +x "$GITHUB_WORKSPACE/mkdtbo/mkdtboimg.py"
-            sudo ln -sfn "$GITHUB_WORKSPACE/mkdtbo/mkdtboimg.py" /usr/bin/mkdtboimg
-            sudo ln -sfn "$GITHUB_WORKSPACE/mkdtbo/mkdtboimg.py" /usr/bin/mkdtimg
-            test -x /usr/bin/mkdtimg
-            cd $GITHUB_WORKSPACE
-
-            if [ "${{ env.PYTHON_VERSION }}" == "3" ]; then
-                sudo apt install python3 -y
-                sudo rm -rf /usr/bin/python
-                sudo ln -s /usr/bin/python3 /usr/bin/python
-                echo "[+] Python version: $(python -V)"
-
-            elif [ "${{ env.PYTHON_VERSION }}" == "2" ]; then
-                sudo apt install python2 -y
-                sudo rm -rf /usr/bin/python
-                sudo ln -s /usr/bin/python2.7 /usr/bin/python
-                echo "[+] Python version: $(python -V)"
-
+            if [ "$SYSTEM_VERSION" = "latest" ]; then
+              echo "::group::[+] Starting install coccinelle..."
+              $SUDO apt install -y coccinelle
+              echo "::endgroup::"
             else
-                echo "[-] You need choose a vaild python version!"
-                false
-
+              build_coccinelle
             fi
 
-          elif [ "${{ env.SYSTEM_VERSION }}" == "newer" ]; then
-            echo "::group::[+] Starting install base packages..."
-            sudo apt update
-            sudo apt install git ccache automake flex lzop bison gperf build-essential zip curl zlib1g-dev g++-multilib libxml2-utils bzip2 libbz2-dev libbz2-1.0 libghc-bzlib-dev squashfs-tools pngcrush schedtool dpkg-dev make optipng maven libssl-dev pwgen libswitch-perl policycoreutils minicom libxml-sax-base-perl libxml-simple-perl bc libc6-dev-i386 libx11-dev lib32z-dev libgl1-mesa-dev xsltproc unzip device-tree-compiler cpio liblz4-tool lz4 libz3-4 elfutils -y
-            sudo apt-get install zstd libc6 binutils libc6-dev-i386 gcc g++ p7zip p7zip-full -y
-            echo "::endgroup::"
-            echo "[+] The base packages is installed."
+            install_libtinfo5_deb
+            install_mkdtbo
+            setup_python_ubuntu
+            ;;
 
-            # Install Coccinelle
-            echo "::group::[+] Starting build coccinelle..."
-            sudo apt-get install pkg-config ocaml-nox ocaml-findlib autoconf libpcre3-dev python3-dev menhir libparmap-ocaml-dev libpcre-ocaml-dev -y
-            ${{ env.CURLX }} "https://github.com/coccinelle/coccinelle/archive/refs/tags/1.3.0.tar.gz" "coccinelle.tar.gz"
-            tar zxf coccinelle.tar.gz
-            cd coccinelle-1.3.0
-            ./autogen
-            ./configure
-            make
-            sudo make install
-            echo "::endgroup::"
-            echo "[+] Coccinelle is installed."
-
-            # Install Libtinfo5
-            ${{ env.CURLX }} https://security.ubuntu.com/ubuntu/pool/universe/n/ncurses/libtinfo5_6.3-2_amd64.deb libtinfo5.deb
-            sudo apt install ./libtinfo5.deb
-            rm -f libtinfo5.deb
-
-            # Get MKDTBO tool to System
-            git clone --depth=1 https://android.googlesource.com/platform/system/libufdt $GITHUB_WORKSPACE/mkdtbo
-            mv $GITHUB_WORKSPACE/mkdtbo/utils/src/* $GITHUB_WORKSPACE/mkdtbo/
-            chmod +x "$GITHUB_WORKSPACE/mkdtbo/mkdtboimg.py"
-            sudo ln -sfn "$GITHUB_WORKSPACE/mkdtbo/mkdtboimg.py" /usr/bin/mkdtboimg
-            sudo ln -sfn "$GITHUB_WORKSPACE/mkdtbo/mkdtboimg.py" /usr/bin/mkdtimg
-            test -x /usr/bin/mkdtimg
-            cd $GITHUB_WORKSPACE
-
-            if [ "${{ env.PYTHON_VERSION }}" == "3" ]; then
-                sudo apt install python3 -y
-                sudo rm -rf /usr/bin/python
-                sudo ln -s /usr/bin/python3 /usr/bin/python
-                echo "[+] Python version: $(python -V)"
-
-            elif [ "${{ env.PYTHON_VERSION }}" == "2" ]; then
-                echo "::group::[+] Starting build Python 2..."
-                wget https://www.python.org/ftp/python/2.7.18/Python-2.7.18.tgz
-                tar -xvf Python-2.7.18.tgz
-                cd Python-2.7.18
-                ./configure
-                make -j$(nproc)
-                sudo make install
-                curl https://bootstrap.pypa.io/pip/2.7/get-pip.py -o get-pip.py
-                sudo python2.7 get-pip.py
-                sudo update-alternatives --install /usr/bin/python python /usr/local/bin/python2.7 1
-                cd ../
-                rm -rf Python-2.7.18 Python-2.7.18.tgz
-                echo "::endgroup::"
-                echo "[+] Python version: $(python -V)"
-
-            else
-                echo "[-] You need choose a vaild python version!"
-                false
-
-            fi
-
-          elif [ "${{ env.SYSTEM_VERSION }}" == "latest" ]; then
-            echo "::group::[+] Starting install base packages..."
-            sudo apt update
-            sudo apt install git ccache automake flex lzop bison gperf build-essential zip curl zlib1g-dev g++-multilib libxml2-utils bzip2 libbz2-dev libbz2-1.0 libghc-bzlib-dev squashfs-tools pngcrush schedtool dpkg-dev make optipng maven libssl-dev pwgen libswitch-perl policycoreutils minicom libxml-sax-base-perl libxml-simple-perl bc libc6-dev-i386 libx11-dev lib32z-dev libgl1-mesa-dev xsltproc unzip device-tree-compiler cpio lz4 libz3-4 elfutils -y
-            sudo apt-get install zstd libc6 binutils libc6-dev-i386 gcc g++ p7zip p7zip-full -y
-            echo "::endgroup::"
-            echo "[+] The base packages is installed."
-
-            # Install Coccinelle
-            echo "::group::[+] Starting build coccinelle..."
-            sudo apt-get install coccinelle -y
-            echo "::endgroup::"
-            echo "[+] Coccinelle is installed."
-
-            # Install Libtinfo5
-            ${{ env.CURLX }} https://security.ubuntu.com/ubuntu/pool/universe/n/ncurses/libtinfo5_6.3-2_amd64.deb libtinfo5.deb
-            sudo apt install ./libtinfo5.deb
-            rm -f libtinfo5.deb
-
-            # Get MKDTBO tool to System
-            git clone --depth=1 https://android.googlesource.com/platform/system/libufdt $GITHUB_WORKSPACE/mkdtbo
-            mv $GITHUB_WORKSPACE/mkdtbo/utils/src/* $GITHUB_WORKSPACE/mkdtbo/
-            chmod +x "$GITHUB_WORKSPACE/mkdtbo/mkdtboimg.py"
-            sudo ln -sfn "$GITHUB_WORKSPACE/mkdtbo/mkdtboimg.py" /usr/bin/mkdtboimg
-            sudo ln -sfn "$GITHUB_WORKSPACE/mkdtbo/mkdtboimg.py" /usr/bin/mkdtimg
-            test -x /usr/bin/mkdtimg
-            cd $GITHUB_WORKSPACE
-
-            if [ "${{ env.PYTHON_VERSION }}" == "3" ]; then
-                sudo apt install python3 -y
-                sudo rm -rf /usr/bin/python
-                sudo ln -s /usr/bin/python3 /usr/bin/python
-                echo "[+] Python version: $(python -V)"
-
-            elif [ "${{ env.PYTHON_VERSION }}" == "2" ]; then
-                echo "::group::[+] Starting build Python 2..."
-                wget https://www.python.org/ftp/python/2.7.18/Python-2.7.18.tgz
-                tar -xvf Python-2.7.18.tgz
-                cd Python-2.7.18
-                ./configure
-                make -j$(nproc)
-                sudo make install
-                curl https://bootstrap.pypa.io/pip/2.7/get-pip.py -o get-pip.py
-                sudo python2.7 get-pip.py
-                sudo update-alternatives --install /usr/bin/python python /usr/local/bin/python2.7 1
-                cd ../
-                rm -rf Python-2.7.18 Python-2.7.18.tgz
-                echo "::endgroup::"
-                echo "[+] Python version: $(python -V)"
-
-            else
-                echo "[-] You need choose a vaild python version!"
-                false
-
-            fi
-
-          elif [ "${{ env.SYSTEM_VERSION }}" == "arch" ]; then
+          arch)
             echo "::group::[+] Starting install base packages..."
             pacman-key --init
             pacman -Syyu --noconfirm
-            pacman -S git base-devel systemd wget rustup curl patch ccache automake flex lzop bison gperf zip curl bzip2 squashfs-tools pngcrush schedtool make optipng maven pwgen minicom bc unzip 7zip zstd binutils gcc wget which libxml2-legacy dtc cpio lz4 z3 elfutils libxml2 --noconfirm
+            pacman -S --noconfirm git base-devel systemd wget rustup curl patch ccache automake flex lzop bison gperf zip bzip2 squashfs-tools pngcrush schedtool make optipng maven pwgen minicom bc unzip 7zip zstd binutils gcc which libxml2-legacy dtc cpio lz4 z3 elfutils libxml2
             echo "::endgroup::"
-            echo "[+] The base packages is installed."
 
-            # Install Coccinelle
             echo "::group::[+] Starting install coccinelle..."
             echo -e "\n[archlinuxcn]\nServer = https://repo.archlinuxcn.org/\$arch" >> /etc/pacman.conf
             pacman -Syy
-            pacman -S archlinuxcn-keyring --noconfirm
-            pacman -S coccinelle --noconfirm
+            pacman -S --noconfirm archlinuxcn-keyring coccinelle
             echo "::endgroup::"
-            echo "[+] Coccinelle is installed."
 
-            # Get MKDTBO tool to System
-            git clone --depth=1 https://android.googlesource.com/platform/system/libufdt $GITHUB_WORKSPACE/mkdtbo
-            mv $GITHUB_WORKSPACE/mkdtbo/utils/src/* $GITHUB_WORKSPACE/mkdtbo/
-            chmod +x "$GITHUB_WORKSPACE/mkdtbo/mkdtboimg.py"
-            ln -sfn "$GITHUB_WORKSPACE/mkdtbo/mkdtboimg.py" /usr/bin/mkdtboimg
-            ln -sfn "$GITHUB_WORKSPACE/mkdtbo/mkdtboimg.py" /usr/bin/mkdtimg
-            test -x /usr/bin/mkdtimg
-            cd $GITHUB_WORKSPACE
+            install_mkdtbo
 
-            if [ "${{ env.PYTHON_VERSION }}" == "3" ]; then
-                pacman -S python3 --noconfirm
-                rm -rf /usr/bin/python
-                ln -s /usr/bin/python3 /usr/bin/python
-                echo "[+] Python version: $(python -V)"
-
-            elif [ "${{ env.PYTHON_VERSION }}" == "2" ]; then
-                pacman -S python2 --noconfirm
-                rm -rf /usr/bin/python
-                ln -s /usr/bin/python2.7 /usr/bin/python
-                echo "[+] Python version: $(python -V)"
-                false
-
+            if [ "$PYTHON_VERSION" = "3" ]; then
+              pacman -S --noconfirm python3
+              ln -sfn /usr/bin/python3 /usr/bin/python
+            elif [ "$PYTHON_VERSION" = "2" ]; then
+              pacman -S --noconfirm python2
+              ln -sfn /usr/bin/python2.7 /usr/bin/python
             else
-                echo "[-] You need choose a vaild python version!"
-                false
-
+              echo "::error::Invalid PYTHON_VERSION: '$PYTHON_VERSION'."
+              exit 1
             fi
+            echo "[+] Python version: $(python -V 2>&1)"
 
-            # Update Rust Toolchain
             rustup default stable
+            ;;
 
-          else
-            echo "[-] Support is currently unavailable for the operating system you selected!"
-            false
+          *)
+            echo "::error::Unsupported SYSTEM_VERSION: $SYSTEM_VERSION"
+            exit 1
+            ;;
+        esac
 
-          fi
+    - name: Install GNU GCC
+      if: env.GCC_GNU == 'true'
+      shell: bash
+      run: |
+        set -euo pipefail
+        SUDO=""
+        [ "$(id -u)" -ne 0 ] && SUDO="sudo"
 
-      - name: Install GNU GCC
-        if: env.GCC_GNU == 'true'
-        shell: bash
-        run: |
-          if [ "${{ env.SYSTEM_VERSION }}" == "newer" ] || [ "${{ env.SYSTEM_VERSION }}" == "older" ] || [ "${{ env.SYSTEM_VERSION }}" == "oldest" ]; then
+        case "$SYSTEM_VERSION" in
+          oldest|older|newer|latest)
             echo "::group::[+] Starting install GNU GCC..."
-            sudo apt install binutils-aarch64-linux-gnu gcc-aarch64-linux-gnu
-            sudo apt install gcc-arm-linux-gnueabi -y
-
-            echo "GCC_64=CROSS_COMPILE=aarch64-linux-gnu-" >> $GITHUB_ENV
-            echo "GCC_32=CROSS_COMPILE_ARM32=arm-linux-gnueabi-" >> $GITHUB_ENV
-
+            $SUDO apt install -y binutils-aarch64-linux-gnu gcc-aarch64-linux-gnu gcc-arm-linux-gnueabi
+            echo "GCC_64=CROSS_COMPILE=aarch64-linux-gnu-" >> "$GITHUB_ENV"
+            echo "GCC_32=CROSS_COMPILE_ARM32=arm-linux-gnueabi-" >> "$GITHUB_ENV"
             echo "::endgroup::"
-            echo "[+] Get GNU GCC successfully."
-
-          elif [ "${{ env.SYSTEM_VERSION }}" == "arch" }} ]; then
+            echo "[+] Installed GNU GCC successfully."
+            ;;
+          arch)
             echo "::group::[+] Starting install GNU GCC..."
-            pacman -S aarch64-linux-gnu-binutils aarch64-linux-gnu-gcc aarch64-linux-gnu-linux-api-headers aarch64-linux-gnu-glibc --noconfirm
-            pacman -S arm-linux-gnueabihf-binutils arm-linux-gnueabihf-gcc arm-linux-gnueabihf-linux-api-headers arm-linux-gnueabihf-glibc --noconfirm
-
-            echo "GCC_64=CROSS_COMPILE=aarch64-linux-gnu-" >> $GITHUB_ENV
-            echo "GCC_32=CROSS_COMPILE_ARM32=arm-linux-gnueabihf-" >> $GITHUB_ENV
-
+            pacman -S --noconfirm aarch64-linux-gnu-binutils aarch64-linux-gnu-gcc aarch64-linux-gnu-linux-api-headers aarch64-linux-gnu-glibc
+            pacman -S --noconfirm arm-linux-gnueabihf-binutils arm-linux-gnueabihf-gcc arm-linux-gnueabihf-linux-api-headers arm-linux-gnueabihf-glibc
+            echo "GCC_64=CROSS_COMPILE=aarch64-linux-gnu-" >> "$GITHUB_ENV"
+            echo "GCC_32=CROSS_COMPILE_ARM32=arm-linux-gnueabihf-" >> "$GITHUB_ENV"
             echo "::endgroup::"
-            echo "[+] Get GNU GCC successfully."
+            echo "[+] Installed GNU GCC successfully."
+            ;;
+          *)
+            echo "::error::GNU GCC installation is unsupported for $SYSTEM_VERSION"
+            exit 1
+            ;;
+        esac
 
-          else
-            echo "[-] Support is currently unavailable for the operating system you selected!"
-            false
+    - name: Compute Clang Cache Key
+      if: env.CACHE_CLANG == 'true' && env.CLANG_SOURCE != ''
+      id: clang-key
+      shell: bash
+      run: |
+        set -euo pipefail
+        URL_HASH=$(printf '%s' "$CLANG_SOURCE" | sha256sum | cut -c1-16)
+        REV="static"
 
-          fi
+        case "$CLANG_SOURCE" in
+          *.git|*android.googlesource.com*)
+            BRANCH="${CLANG_BRANCH:-HEAD}"
+            REV=$(git ls-remote "$CLANG_SOURCE" "refs/heads/$BRANCH" "refs/tags/$BRANCH" 2>/dev/null \
+              | awk 'NR==1 { print substr($1, 1, 12) }' || true)
+            REV="${REV:-$BRANCH}"
+            ;;
+          *antman*)
+            # Bump this if you change the antman -S=... tag below
+            REV="antman-10032024"
+            ;;
+        esac
 
-      - name: Set Compile Environment
-        shell: bash
-        run: |
-          cd $GITHUB_WORKSPACE
+        echo "key=clang-${URL_HASH}-${REV}" >> "$GITHUB_OUTPUT"
 
-          # Set GCC
-          if [[ "${{ env.CLANG_SOURCE }}" == *proton* ]]; then
-            echo "[+] Detected Proton Clang. Automatically Configure GCC."
-            echo "GCC_64=CROSS_COMPILE=aarch64-linux-gnu-" >> $GITHUB_ENV
-            echo "GCC_32=CROSS_COMPILE_ARM32=arm-linux-gnueabi-" >> $GITHUB_ENV
+    - name: Cache Clang Toolchain
+      if: env.CACHE_CLANG == 'true' && env.CLANG_SOURCE != ''
+      id: cache-clang
+      uses: actions/cache@v5
+      with:
+        path: clang-custom
+        key: ${{ steps.clang-key.outputs.key }}
 
-          elif [[ "${{ env.GCC_GNU }}" == "true" ]]; then
-            echo "[+] Detect GNU GCC, Skipped."
+    - name: Set Compile Environment
+      env:
+        CLANG_CACHE_HIT: ${{ steps.cache-clang.outputs.cache-hit }}
+      shell: bash
+      run: |
+        set -euo pipefail
+        cd "$GITHUB_WORKSPACE"
 
-          elif [[ -z "${{ env.GCC_64_SOURCE }}" ]] && [[ -z "${{ env.GCC_32_SOURCE }}" ]]; then
-            echo "[-] GCC is not configured, Skipped."
+        fetch_toolchain() {
+          local url="$1"
+          local branch="$2"
+          local dest="$3"
+          local tmp_dest="${dest}.tmp.$$"
 
-          elif [[ -n "${{ env.GCC_64_SOURCE }}" ]] && [[ -n "${{ env.GCC_32_SOURCE }}" ]]; then
-            echo "::group::[+] Getting GCC 64..."
+          cleanup() {
+            rm -rf "$tmp_dest" "${tmp_dest}.tar.gz" "${tmp_dest}.tar.xz" "${tmp_dest}.zip"
+          }
+          trap cleanup EXIT
+          rm -rf "$tmp_dest" "$dest"
 
-            if [[ "${{ env.GCC_64_SOURCE }}" == *".git" ]]; then
-              git clone "${{ env.GCC_64_SOURCE }}" -b "${{ env.GCC_64_BRANCH }}" gcc-64 --depth=1
-
-            elif [[ "${{ env.GCC_64_SOURCE }}" == *'.tar.gz' ]]; then
-              ${{ env.CURLX }} "${{ env.GCC_64_SOURCE }}" gcc-64.tar.gz
-              mkdir gcc-64
-              tar -C gcc-64/ -zxf gcc-64.tar.gz
-
-            elif [[ "${{ env.GCC_64_SOURCE }}" == *'.tar.xz' ]]; then
-              ${{ env.CURLX }} "${{ env.GCC_64_SOURCE }}" gcc-64.tar.xz
-              mkdir gcc-64
-              tar -C gcc-64/ -xf gcc-64.tar.xz --strip-components 1
-
-            elif [[ "${{ env.GCC_64_SOURCE }}" == *'.xz' ]]; then
-              ${{ env.CURLX }} "${{ env.GCC_64_SOURCE }}" gcc-64.xz
-              mkdir gcc-64
-              tar -C gcc-64/ -xf gcc-64.xz --strip-components 1
-
-            elif [[ "${{ env.GCC_64_SOURCE }}" == *'.zip' ]]; then
-              ${{ env.CURLX }} "${{ env.GCC_64_SOURCE }}" gcc-64.zip
-              mkdir gcc-64
-              unzip gcc-64.zip -d gcc-64/
-
-            else
-                echo "::endgroup::"
-                echo "[-] Please input a valid GCC link!"
-                false
-            fi
-
-            echo "::endgroup::"
-            bash found_gcc.sh GCC_64
-
-            echo "::group::[+] Getting GCC 32..."
-
-            if [[ "${{ env.GCC_32_SOURCE }}" == *".git" ]]; then
-              git clone "${{ env.GCC_32_SOURCE }}" -b "${{ env.GCC_32_BRANCH }}" gcc-32 --depth=1
-
-            elif [[ "${{ env.GCC_32_SOURCE }}" == *'.tar.gz' ]]; then
-              ${{ env.CURLX }} "${{ env.GCC_32_SOURCE }}" gcc-32.tar.gz
-              mkdir gcc-32
-              tar -C gcc-32/ -zxf gcc-32.tar.gz
-
-            elif [[ "${{ env.GCC_32_SOURCE }}" == *'.tar.xz' ]]; then
-              ${{ env.CURLX }} "${{ env.GCC_32_SOURCE }}" gcc-32.tar.xz
-              mkdir gcc-32
-              tar -C gcc-32/ -xf gcc-32.tar.xz --strip-components 1
-
-            elif [[ "${{ env.GCC_32_SOURCE }}" == *'.xz' ]]; then
-              ${{ env.CURLX }} "${{ env.GCC_32_SOURCE }}" gcc-32.xz
-              mkdir gcc-32
-              tar -C gcc-32/ -xf gcc-32.xz --strip-components 1
-
-            elif [[ "${{ env.GCC_32_SOURCE }}" == *'.zip' ]]; then
-              ${{ env.CURLX }} "${{ env.GCC_32_SOURCE }}" gcc-32.zip
-              mkdir gcc-32
-              unzip gcc-32.zip -d gcc-32/
-
-            else
-                echo "::endgroup::"
-                echo "[-] Please input a valid GCC link!"
-                false
-            fi
-
-            echo "::endgroup::"
-            bash found_gcc.sh GCC_32
-
-          fi
-
-          # Set Clang
-          if [[ -z "${{ env.CLANG_SOURCE }}" ]]; then
-            echo "[-] GCC is not configured, Skipped."
-
-          else
-            echo "::group::[+] Getting Clang..."
-
-            if [[ "${{ env.CLANG_SOURCE }}" == *".git" ]]; then
-                git clone "${{ env.CLANG_SOURCE }}" -b "${{ env.CLANG_BRANCH }}" clang-custom --depth=1
-
-            elif [[ "${{ env.CLANG_SOURCE }}" == *'.tar.gz' ]]; then
-                ${{ env.CURLX }} "${{ env.CLANG_SOURCE }}" clang.tar.gz
-                mkdir clang-custom
-                tar -C clang-custom/ -zxf clang.tar.gz
-
-            elif [[ "${{ env.CLANG_SOURCE }}" == *'.tar.xz' ]]; then
-                ${{ env.CURLX }} "${{ env.CLANG_SOURCE }}" clang.tar.xz
-                mkdir clang-custom
-                tar -C clang-custom/ -xf clang.tar.xz --strip-components 1
-
-            elif [[ "${{ env.CLANG_SOURCE }}" == *'.zip' ]]; then
-                ${{ env.CURLX }} "${{ env.CLANG_SOURCE }}" clang.zip
-                mkdir clang-custom
-                unzip clang.zip -d clang-custom/
-
-            elif [[ "${{ env.CLANG_SOURCE }}" == *"antman" ]]; then
-                mkdir clang-custom
-                cd clang-custom
-                ${{ env.CURLX }} "${{ env.CLANG_SOURCE }}" antman
+          case "$url" in
+            *.git)
+              git clone "$url" -b "$branch" "$tmp_dest" --depth=1
+              rm -rf "$tmp_dest/.git"
+              ;;
+            *.tar.gz)
+              "$CURLX" "$url" "${tmp_dest}.tar.gz"
+              mkdir -p "$tmp_dest"
+              tar -C "$tmp_dest/" -zxf "${tmp_dest}.tar.gz"
+              ;;
+            *.tar.xz|*.xz)
+              "$CURLX" "$url" "${tmp_dest}.tar.xz"
+              mkdir -p "$tmp_dest"
+              tar -C "$tmp_dest/" -xf "${tmp_dest}.tar.xz" --strip-components=1
+              ;;
+            *.zip)
+              "$CURLX" "$url" "${tmp_dest}.zip"
+              mkdir -p "$tmp_dest"
+              unzip -q "${tmp_dest}.zip" -d "$tmp_dest/"
+              ;;
+            *antman*)
+              mkdir -p "$tmp_dest"
+              (
+                cd "$tmp_dest"
+                "$CURLX" "$url" antman
                 chmod +x antman
                 bash antman -S=10032024
+              )
+              ;;
+            *android.googlesource.com*)
+              git clone "$url" -b "$branch" "$tmp_dest" --depth=1
+              rm -rf "$tmp_dest/.git"
+              local subdir
+              subdir=$(find "$tmp_dest" -maxdepth 1 -type d -name 'clang-r*' | head -n 1 || true)
+              if [ -n "$subdir" ]; then
+                mv "$subdir"/* "$tmp_dest/"
+              fi
+              ;;
+            *)
+              echo "::error::Invalid toolchain link: $url"
+              return 1
+              ;;
+          esac
 
-            elif [[ "${{ env.CLANG_SOURCE }}" == *"android.googlesource.com"* ]]; then
-                git clone "${{ env.CLANG_SOURCE }}" -b "${{ env.CLANG_BRANCH }}" clang-custom --depth=1
-                SUBDIR=$(find clang-custom -maxdepth 1 -type d -name 'clang-r*' | head -n 1)
+          mv "$tmp_dest" "$dest"
+          cleanup
+          trap - EXIT
+        }
 
-                if [ -n "$SUBDIR" ]; then
-                    mv "$SUBDIR"/* clang-custom/
-                fi
+        # Configure GCC
+        if [[ "${CLANG_SOURCE:-}" == *proton* ]]; then
+          echo "[+] Detected Proton Clang. Automatically configuring GCC."
+          echo "GCC_64=CROSS_COMPILE=aarch64-linux-gnu-" >> "$GITHUB_ENV"
+          echo "GCC_32=CROSS_COMPILE_ARM32=arm-linux-gnueabi-" >> "$GITHUB_ENV"
+        elif [[ "${GCC_GNU:-}" == "true" ]]; then
+          echo "[+] Using GNU GCC, skipped custom GCC download."
+        elif [[ -z "${GCC_64_SOURCE:-}" && -z "${GCC_32_SOURCE:-}" ]]; then
+          echo "[-] GCC is not configured, skipped."
+        elif [[ -n "${GCC_64_SOURCE:-}" && -n "${GCC_32_SOURCE:-}" ]]; then
+          echo "::group::[+] Getting GCC 64..."
+          fetch_toolchain "$GCC_64_SOURCE" "${GCC_64_BRANCH:-}" "gcc-64"
+          echo "::endgroup::"
+          bash found_gcc.sh GCC_64
 
-            else
-                echo "::endgroup::"
-                echo "[-] Please input vaild Clang link!"
-                false
-            fi
+          echo "::group::[+] Getting GCC 32..."
+          fetch_toolchain "$GCC_32_SOURCE" "${GCC_32_BRANCH:-}" "gcc-32"
+          echo "::endgroup::"
+          bash found_gcc.sh GCC_32
+        fi
 
-            echo "::endgroup::"
-
-          fi
+        # Configure Clang
+        if [[ -z "${CLANG_SOURCE:-}" ]]; then
+          echo "[-] Clang is not configured, skipped."
+        elif [[ "${CLANG_CACHE_HIT:-}" == "true" ]]; then
+          echo "[+] Restored Clang from cache, skipping download."
+        else
+          echo "::group::[+] Getting Clang..."
+          fetch_toolchain "$CLANG_SOURCE" "${CLANG_BRANCH:-}" "clang-custom"
+          test -x "clang-custom/bin/clang" || { rm -rf clang-custom; echo "::error::Clang binary missing after download"; exit 1; }
+          echo "::endgroup::"
+        fi

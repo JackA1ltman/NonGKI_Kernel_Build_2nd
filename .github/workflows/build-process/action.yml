@@ -1,363 +1,341 @@
 name: 'Execute the compilation process.'
+description: 'Configures ccache, compiles the kernel with Clang or GCC, optionally generates DTBO and applies KPM patches, and uploads error logs on failure.'
 
 runs:
   using: 'composite'
   steps:
-      - name: Added mkdtboimg to kernel (Experiment)
-        if: env.HAVE_NO_DTBO == 'true' && env.HAVE_NO_DTBO_TOOL != 'true'
-        shell: bash
-        run: |
-          # Get MKDTBO tool to kernel
-          cd $GITHUB_WORKSPACE/device_kernel/scripts/dtc
-          ${{ env.CURLX }} https://android.googlesource.com/platform/system/libufdt/+archive/refs/heads/main/utils/src.tar.gz src.tar.gz
-          tar zxvf src.tar.gz
+    - name: Added mkdtboimg to kernel (Experiment)
+      if: env.HAVE_NO_DTBO == 'true' && env.HAVE_NO_DTBO_TOOL != 'true'
+      shell: bash
+      working-directory: device_kernel
+      run: |
+        set -euo pipefail
+
+        # Get mkdtboimg tool into kernel
+        (
+          cd scripts/dtc
+          "$CURLX" "https://android.googlesource.com/platform/system/libufdt/+archive/refs/heads/main/utils/src.tar.gz" src.tar.gz
+          tar zxf src.tar.gz
           rm -f src.tar.gz
+        )
 
-          # Hook dtbo generate code to kernel
-          cd $GITHUB_WORKSPACE/device_kernel
-          sed -i '/targets := Image Image.bz2 Image.gz Image.lz4 Image.lzma Image.lzo/s/$/ dtbo.img/' ./arch/"${{ env.KERNEL_ARCH }}"/boot/Makefile
-          sed -i '/# Add RTIC DTB to the DTB list if RTIC MPGen is enabled/i \DTBO_OBJS := $(shell find $(obj)/dts/ -name \\*.dtbo)\n' arch/"${{ env.KERNEL_ARCH }}"/boot/Makefile
-          sed -i '/$(obj)\/Image\.gz-dtb: $(obj)\/Image\.gz $(DTB_OBJS) FORCE/a \#DTBO\n$(obj)\/dtbo.img: $(DTBO_OBJS) FORCE\n\t$(call if_changed,mkdtimg)' ./arch/"${{ env.KERNEL_ARCH }}"/boot/Makefile
-          sed -i '/KBUILD_DTBS\t:= dtbs/a \#DTBO\nKBUILD_DTBO_IMG := dtbo.img' ./arch/"${{ env.KERNEL_ARCH }}"/Makefile
-          sed -i '/PHONY += vdso_install/i \ifeq ($(CONFIG_BUILD_ARM64_DT_OVERLAY),y)\n$(KBUILD_DTBO_IMG): dtbs\n\t$(Q)$(MAKE) $(build)=$(boot) $(boot)/$@\n\nall: $(KBUILD_DTBO_IMG)\nendif' arch/"${{ env.KERNEL_ARCH }}"/Makefile
-          sed -i '/dtc-tmp = $(subst $(comma),_,$(dot-target)\.dts\.tmp)/a \#DTBO\n# mkdtimg\n#----------------------------------------------------------------------------\nquiet_cmd_mkdtimg = DTBOIMG $@\ncmd_mkdtimg = python3 $(srctree)\/scripts\/dtc\/mkdtboimg.py create $@ --page_size=4096 $(filter-out FORCE,$^)' ./scripts/Makefile.lib
+        # Hook dtbo generation into kernel Makefiles
+        sed -i '/targets := Image Image.bz2 Image.gz Image.lz4 Image.lzma Image.lzo/s/$/ dtbo.img/' "./arch/${KERNEL_ARCH}/boot/Makefile"
+        sed -i '/# Add RTIC DTB to the DTB list if RTIC MPGen is enabled/i \DTBO_OBJS := $(shell find $(obj)/dts/ -name \\*.dtbo)\n' "arch/${KERNEL_ARCH}/boot/Makefile"
+        sed -i '/$(obj)\/Image\.gz-dtb: $(obj)\/Image\.gz $(DTB_OBJS) FORCE/a \#DTBO\n$(obj)\/dtbo.img: $(DTBO_OBJS) FORCE\n\t$(call if_changed,mkdtimg)' "./arch/${KERNEL_ARCH}/boot/Makefile"
+        sed -i '/KBUILD_DTBS\t:= dtbs/a \#DTBO\nKBUILD_DTBO_IMG := dtbo.img' "./arch/${KERNEL_ARCH}/Makefile"
+        sed -i '/PHONY += vdso_install/i \ifeq ($(CONFIG_BUILD_ARM64_DT_OVERLAY),y)\n$(KBUILD_DTBO_IMG): dtbs\n\t$(Q)$(MAKE) $(build)=$(boot) $(boot)/$@\n\nall: $(KBUILD_DTBO_IMG)\nendif' "arch/${KERNEL_ARCH}/Makefile"
+        sed -i '/dtc-tmp = $(subst $(comma),_,$(dot-target)\.dts\.tmp)/a \#DTBO\n# mkdtimg\n#----------------------------------------------------------------------------\nquiet_cmd_mkdtimg = DTBOIMG $@\ncmd_mkdtimg = python3 $(srctree)\/scripts\/dtc\/mkdtboimg.py create $@ --page_size=4096 $(filter-out FORCE,$^)' ./scripts/Makefile.lib
 
-          echo "[+] Added mkdtboimg into your kernel."
+        echo "[+] Added mkdtboimg into your kernel."
 
-      - name: Setup ccache
-        uses: hendrikmuhs/ccache-action@v1.2.22
-        with:
-          key: build-kernel-${{ env.DEVICE_NAME }}${{ env.UPLOADNAME }}
-          max-size: 2G
+    - name: Setup ccache
+      uses: hendrikmuhs/ccache-action@v1.2.22
+      with:
+        key: build-kernel-${{ env.DEVICE_NAME }}${{ env.UPLOADNAME }}
+        max-size: 2G
 
-      - name: Build Kernel
-        shell: bash
-        run: |
-          cd $GITHUB_WORKSPACE/device_kernel/
+    - name: Build Kernel
+      shell: bash
+      working-directory: device_kernel
+      run: |
+        set -euo pipefail
 
-          # Function
-          BUILD_PROCESS(){
-          if [ -n "$1" ]; then
-            echo "Select: $1"
-            local BUILD_CLANG="$1"
+        run_olddefconfig() {
+          local build_clang="$1"
+          if [[ "$build_clang" == "true" ]]; then
+            echo "==============================="
+            echo "=Execute olddefconfig (Clang) ="
+            echo "==============================="
+            # shellcheck disable=SC2086
+            make CC="ccache clang" O=out ARCH="$KERNEL_ARCH" ${{ env.CUSTOM_CMDS }} ${{ env.EXTRA_CMDS }} olddefconfig
           else
-            BUILD_CLANG=""
+            echo "======================="
+            echo "=Execute olddefconfig ="
+            echo "======================="
+            make O=out ARCH="$KERNEL_ARCH" olddefconfig
+          fi
+        }
+
+        BUILD_PROCESS() {
+          local build_clang="${1:-false}"
+          echo "Select Clang: $build_clang"
+
+          if [[ -n "${CLANG_SOURCE:-}" ]]; then
+            export PATH="$GITHUB_WORKSPACE/clang-custom/bin:$PATH"
           fi
 
-          if [ -n "${{ env.CLANG_SOURCE }}" ]; then
-            export PATH=$GITHUB_WORKSPACE/clang-custom/bin:$PATH
-          fi
-
-          if [[ "$BUILD_CLANG" == "true" ]]; then
+          if [[ "$build_clang" == "true" ]]; then
             echo "========================"
             echo "=Read Defconfig (Clang)="
             echo "========================"
-            make CC="ccache clang" O=out ARCH="${{ env.KERNEL_ARCH }}" ${{ env.CUSTOM_CMDS }} ${{ env.EXTRA_CMDS }} ${{ env.DEFCONFIG_NAME }}
+            # shellcheck disable=SC2086
+            make CC="ccache clang" O=out ARCH="$KERNEL_ARCH" ${{ env.CUSTOM_CMDS }} ${{ env.EXTRA_CMDS }} "$DEFCONFIG_NAME"
           else
             echo "================"
             echo "=Read Defconfig="
             echo "================"
-            make O=out ARCH="${{ env.KERNEL_ARCH }}" ${{ env.DEFCONFIG_NAME }}
+            make O=out ARCH="$KERNEL_ARCH" "$DEFCONFIG_NAME"
           fi
 
-          if [[ "${{ env.BUILD_OTHER_CONFIG }}"  == "true" ]]; then
+          if [[ "${BUILD_OTHER_CONFIG:-}" == "true" ]]; then
             echo "================="
             echo "=Merge Config(s)="
             echo "================="
-            IFS=',' read -ra MERGE_CONFIG_FILES <<< "${{ env.MERGE_CONFIG_FILES }}"
-            for FILES in "${MERGE_CONFIG_FILES[@]}"; do
-                ./scripts/kconfig/merge_config.sh -O out/ -m out/.config arch/"${{ env.KERNEL_ARCH }}"/configs/$FILES
+            IFS=',' read -ra MERGE_FILES <<< "${MERGE_CONFIG_FILES:-}"
+            for cfg in "${MERGE_FILES[@]}"; do
+              ./scripts/kconfig/merge_config.sh -O out/ -m out/.config "arch/${KERNEL_ARCH}/configs/${cfg}"
             done
-            if [[ "$BUILD_CLANG" == "true" ]]; then
-                echo "==============================="
-                echo "=Execuate olddefconfig (Clang)="
-                echo "==============================="
-                make CC="ccache clang" O=out ARCH="${{ env.KERNEL_ARCH }}" ${{ env.CUSTOM_CMDS }} ${{ env.EXTRA_CMDS }} olddefconfig
-            else
-                echo "======================="
-                echo "=Execuate olddefconfig="
-                echo "======================="
-                make O=out ARCH="${{ env.KERNEL_ARCH }}" olddefconfig
-            fi
+            run_olddefconfig "$build_clang"
           fi
 
-          if [[ "${{ env.DROIDSPACES_ENABLE }}"  == "true" ]]; then
+          if [[ "${DROIDSPACES_ENABLE:-}" == "true" ]]; then
             echo "================="
             echo "=  Droidspaces  ="
             echo "================="
-            ./scripts/kconfig/merge_config.sh -O out/ -m out/.config arch/"${{ env.KERNEL_ARCH }}"/configs/droidspaces.config
-            if [[ "$BUILD_CLANG" == "true" ]]; then
-                echo "==============================="
-                echo "=Execuate olddefconfig (Clang)="
-                echo "==============================="
-                make CC="ccache clang" O=out ARCH="${{ env.KERNEL_ARCH }}" ${{ env.CUSTOM_CMDS }} ${{ env.EXTRA_CMDS }} olddefconfig
+            ./scripts/kconfig/merge_config.sh -O out/ -m out/.config "arch/${KERNEL_ARCH}/configs/droidspaces.config"
+            run_olddefconfig "$build_clang"
+          fi
+
+          if [[ "$build_clang" == "true" && "${PREFER_THINLTO:-}" == "true" ]]; then
+            echo "================="
+            echo "=    ThinLTO    ="
+            echo "================="
+            if ! grep -qE "^CONFIG_LTO_CLANG(_FULL)?=y" out/.config; then
+              echo "[-] Kernel does not have Clang Full LTO enabled in defconfig; skipping ThinLTO."
+            elif [[ "${CUSTOM_CMDS:-} ${EXTRA_CMDS:-}" != *"ld.lld"* && "${CUSTOM_CMDS:-} ${EXTRA_CMDS:-}" != *"LLVM=1"* ]]; then
+              echo "[-] Build is not using ld.lld / LLVM=1; skipping ThinLTO."
+            elif grep -q "config LTO_CLANG_THIN" arch/Kconfig; then
+              bash ./scripts/config --file out/.config -d LTO_CLANG_FULL -e LTO_CLANG_THIN
+              run_olddefconfig "$build_clang"
+            elif grep -q "config THINLTO" arch/Kconfig; then
+              bash ./scripts/config --file out/.config -e LTO_CLANG -e THINLTO
+              if [[ -f arch/arm64/kernel/vdso/Makefile ]]; then
+                sed -i 's/-fuse-ld=gold/-fuse-ld=lld/g' arch/arm64/kernel/vdso/Makefile
+              fi
+              run_olddefconfig "$build_clang"
             else
-                echo "======================="
-                echo "=Execuate olddefconfig="
-                echo "======================="
-                make O=out ARCH="${{ env.KERNEL_ARCH }}" olddefconfig
+              echo "[-] ThinLTO Kconfig option not found in arch/Kconfig; skipping."
             fi
+            grep -E "LTO_CLANG|THINLTO" out/.config || true
           fi
 
           # KPM Detect
-          if [[ "${{ env.KPM_ENABLE }}" == "true" ]] && [[ "${{ env.KPM_INLINE }}" == "true" ]]; then
-            if grep -q "CONFIG_KALLSYMS_ALL=y" "out/.config"; then
-                sed -i 's/# CONFIG_KPM is not set/CONFIG_KPM=y/' out/.config
-                echo "[+] Enabled KPM."
+          if [[ "${KPM_ENABLE:-}" == "true" && "${KPM_INLINE:-}" == "true" ]]; then
+            if grep -q "CONFIG_KALLSYMS_ALL=y" out/.config; then
+              sed -i 's/# CONFIG_KPM is not set/CONFIG_KPM=y/' out/.config
+              echo "[+] Enabled KPM."
             else
-                echo "[-] Your didn't enabled KALLSYMS_ALL."
+              echo "[-] KALLSYMS_ALL is not enabled."
             fi
 
-            if grep -q "CONFIG_KPM=y" "out/.config"; then
-                echo "[+] Detected KPM."
+            if grep -q "CONFIG_KPM=y" out/.config; then
+              echo "[+] Detected KPM."
             else
-                echo "[-] Could not detect KPM."
+              echo "[-] Could not detect KPM."
             fi
           fi
 
-          if [[ "$BUILD_CLANG" == "true" ]]; then
+          if [[ "$build_clang" == "true" ]]; then
             echo "======================"
-            echo "=Execuate Clang Build="
+            echo "=Execute Clang Build ="
             echo "======================"
-
-            if [[ "${{ env.BASEBAND_GUARD_ENABLE }}" == "true" ]]; then
-                make -j$(nproc --all) CC="ccache clang" ${{ env.CUSTOM_CMDS }} ${{ env.EXTRA_CMDS }} O=out ARCH="${{ env.KERNEL_ARCH }}" security/selinux/
-                echo "[+] Pre-built SELinux done."
+            if [[ "${BASEBAND_GUARD_ENABLE:-}" == "true" ]]; then
+              # shellcheck disable=SC2086
+              make -j"$(nproc --all)" CC="ccache clang" ${{ env.CUSTOM_CMDS }} ${{ env.EXTRA_CMDS }} O=out ARCH="$KERNEL_ARCH" security/selinux/
+              echo "[+] Pre-built SELinux done."
             fi
-
-            make -j$(nproc --all) CC="ccache clang" ${{ env.CUSTOM_CMDS }} ${{ env.EXTRA_CMDS }} O=out ARCH="${{ env.KERNEL_ARCH }}" 2>&1|tee error.log
+            if grep -qE '^headers:' Makefile; then
+              make O=out ARCH="$KERNEL_ARCH" ${{ env.CUSTOM_CMDS }} ${{ env.EXTRA_CMDS }} headers
+            fi
+            # shellcheck disable=SC2086
+            make -j"$(nproc --all)" CC="ccache clang" ${{ env.CUSTOM_CMDS }} ${{ env.EXTRA_CMDS }} O=out ARCH="$KERNEL_ARCH" 2>&1 | tee error.log
           else
             echo "===================="
-            echo "=Execuate GCC Build="
+            echo "=Execute GCC Build ="
             echo "===================="
-
-            if [[ "${{ env.BASEBAND_GUARD_ENABLE }}" == "true" ]]; then
-                make -j$(nproc --all) O=out ARCH="${{ env.KERNEL_ARCH }}" security/selinux/
-                echo "[+] Pre-built SELinux done."
+            if [[ "${BASEBAND_GUARD_ENABLE:-}" == "true" ]]; then
+              make -j"$(nproc --all)" O=out ARCH="$KERNEL_ARCH" security/selinux/
+              echo "[+] Pre-built SELinux done."
             fi
-
-            make -j$(nproc --all) O=out ARCH="${{ env.KERNEL_ARCH }}" 2>&1|tee error.log
+            make -j"$(nproc --all)" O=out ARCH="$KERNEL_ARCH" 2>&1 | tee error.log
           fi
-          }
+        }
 
-          # Core
-          if [ -n "${{ env.CLANG_SOURCE }}" ]; then
-            if [ -n "${{ env.GCC_64 }}" ] && [ -n "${{ env.GCC_32 }}" ]; then
-                echo "=================================="
-                echo "=Detected Clang and GCC 64 and 32="
-                echo "=================================="
-                export "${{ env.GCC_64 }}"
-                export "${{ env.GCC_32 }}"
-                BUILD_PROCESS true
-            elif [ "${{ env.GNU_GCC }}" == "true" ]; then
-                echo "============================"
-                echo "=Detected Clang and GNU GCC="
-                echo "============================"
-                export "${{ env.GCC_64 }}"
-                export "${{ env.GCC_32 }}"
-                BUILD_PROCESS true
-            elif [ -n "${{ env.GCC_64 }}" ]; then
-                echo "==========================="
-                echo "=Detected Clang and GCC 64="
-                echo "==========================="
-                export "${{ env.GCC_64 }}"
-                BUILD_PROCESS true
-            else
-                echo "====================="
-                echo "=Detected Only Clang="
-                echo "====================="
-                BUILD_PROCESS true
-            fi
-
-          elif [ "${{ env.KERNEL_ARCH }}" == "arm64" ]; then
-            if [ -n "${{ env.GCC_64 }}" ] && [ -n "${{ env.GCC_32 }}" ]; then
-                echo "=================================="
-                echo "=Detected ARM64 GCC 64 and GCC 32="
-                echo "=================================="
-                export "${{ env.GCC_64 }}"
-                export "${{ env.GCC_32 }}"
-                BUILD_PROCESS
-            elif [ "${{ env.GNU_GCC }}" == "true" ]; then
-                echo "========================"
-                echo "=Detected ARM64 GNU GCC="
-                echo "========================"
-                export "${{ env.GCC_64 }}"
-                export "${{ env.GCC_32 }}"
-                BUILD_PROCESS
-            elif [ -n "${{ env.GCC_64 }}" ]; then
-                echo "============================"
-                echo "=Detected ARM64 Only GCC 64="
-                echo "============================"
-                export "${{ env.GCC_64 }}"
-                BUILD_PROCESS
-            fi
-
-          elif [ "${{ env.KERNEL_ARCH }}" == "arm" ]; then
-            if [ "${{ env.GNU_GCC }}" == "true" ]; then
-                echo "======================"
-                echo "=Detected ARM GNU GCC="
-                echo "======================"
-                export "${{ env.GCC_32 }}"
-                BUILD_PROCESS
-            elif [ -n "${{ env.GCC_32 }}" ]; then
-                echo "====================="
-                echo "=Detected ARM GCC 32="
-                echo "====================="
-                export "${{ env.GCC_32 }}"
-                BUILD_PROCESS
-            fi
-
+        # Core toolchain selection
+        if [[ -n "${CLANG_SOURCE:-}" ]]; then
+          if [[ -n "${GCC_64:-}" && -n "${GCC_32:-}" ]]; then
+            echo "=================================="
+            echo "=Detected Clang and GCC 64 and 32="
+            echo "=================================="
+            export "${GCC_64}" "${GCC_32}"
+          elif [[ "${GCC_GNU:-}" == "true" ]]; then
+            echo "============================"
+            echo "=Detected Clang and GNU GCC="
+            echo "============================"
+            export "${GCC_64}" "${GCC_32}"
+          elif [[ -n "${GCC_64:-}" ]]; then
+            echo "==========================="
+            echo "=Detected Clang and GCC 64="
+            echo "==========================="
+            export "${GCC_64}"
           else
-            echo "invaild kernel arch, stop."
-            false
+            echo "====================="
+            echo "=Detected Only Clang="
+            echo "====================="
+          fi
+          BUILD_PROCESS true
+
+        elif [[ "$KERNEL_ARCH" == "arm64" ]]; then
+          if [[ -n "${GCC_64:-}" && -n "${GCC_32:-}" ]]; then
+            echo "=================================="
+            echo "=Detected ARM64 GCC 64 and GCC 32="
+            echo "=================================="
+            export "${GCC_64}" "${GCC_32}"
+          elif [[ "${GCC_GNU:-}" == "true" ]]; then
+            echo "========================"
+            echo "=Detected ARM64 GNU GCC="
+            echo "========================"
+            export "${GCC_64}" "${GCC_32}"
+          elif [[ -n "${GCC_64:-}" ]]; then
+            echo "============================"
+            echo "=Detected ARM64 Only GCC 64="
+            echo "============================"
+            export "${GCC_64}"
+          else
+            echo "::error::No GCC toolchain configured for ARM64 build."
+            exit 1
+          fi
+          BUILD_PROCESS false
+
+        elif [[ "$KERNEL_ARCH" == "arm" ]]; then
+          if [[ "${GCC_GNU:-}" == "true" || -n "${GCC_32:-}" ]]; then
+            echo "====================="
+            echo "=Detected ARM GCC 32="
+            echo "====================="
+            export "${GCC_32}"
+            BUILD_PROCESS false
+          else
+            echo "::error::No GCC 32 toolchain configured for ARM build."
+            exit 1
           fi
 
-      - name: Generate DTBO
-        if: env.HAVE_NO_DTBO == 'true' && env.HAVE_NO_DTBO_TOOL == 'true'
-        shell: bash
-        run: |
-          cd $GITHUB_WORKSPACE/device_kernel
-          mkdir dtbo_tool
+        else
+          echo "::error::Invalid kernel arch: '$KERNEL_ARCH'."
+          exit 1
+        fi
+
+    - name: Generate DTBO
+      if: env.HAVE_NO_DTBO == 'true' && env.HAVE_NO_DTBO_TOOL == 'true'
+      shell: bash
+      working-directory: device_kernel
+      run: |
+        set -euo pipefail
+        BOOT_DIR="$GITHUB_WORKSPACE/device_kernel/out/arch/${KERNEL_ARCH}/boot"
+
+        mkdir -p dtbo_tool
+        (
           cd dtbo_tool
-          ${{ env.CURLX }} https://android.googlesource.com/platform/system/libufdt/+archive/master/utils.tar.gz mkdtboimg.tar.gz
-          tar zxvf mkdtboimg.tar.gz
-          cd ../
-          if [ -d "$GITHUB_WORKSPACE/device_kernel/out/arch/"${{ env.KERNEL_ARCH }}"/boot/dts/vendor" ]; then
-            python dtbo_tool/src/mkdtboimg.py create $GITHUB_WORKSPACE/device_kernel/out/arch/"${{ env.KERNEL_ARCH }}"/boot/dtbo.img $GITHUB_WORKSPACE/device_kernel/out/arch/"${{ env.KERNEL_ARCH }}"/boot/dts/vendor/${{ env.GENERATE_CHIP }}/*.dtbo
+          "$CURLX" "https://android.googlesource.com/platform/system/libufdt/+archive/master/utils.tar.gz" mkdtboimg.tar.gz
+          tar zxf mkdtboimg.tar.gz
+        )
+
+        if [[ -d "$BOOT_DIR/dts/vendor" ]]; then
+          python dtbo_tool/src/mkdtboimg.py create "$BOOT_DIR/dtbo.img" "$BOOT_DIR/dts/vendor/${GENERATE_CHIP}/"*.dtbo
+        else
+          python dtbo_tool/src/mkdtboimg.py create "$BOOT_DIR/dtbo.img" "$BOOT_DIR/dts/${GENERATE_CHIP}/"*.dtbo
+        fi
+
+        if [[ -f "$BOOT_DIR/dtbo.img" ]]; then
+          echo "[+] DTBO generated."
+        else
+          echo "::error::DTBO was not generated. Please check your kernel."
+          exit 1
+        fi
+
+    - name: Analyze compile error
+      if: ${{ failure() && env.BUILD_DEBUGGER == 'true' }}
+      shell: bash
+      working-directory: device_kernel
+      run: |
+        set -euo pipefail
+        cp /tmp/Bin/check_error.sh /tmp/Bin/pack_error_files.sh ./
+        bash check_error.sh
+        bash pack_error_files.sh
+
+    - name: KPM Patcher (Experiment)
+      if: env.KPM_ENABLE == 'true' && (env.KPM_INLINE == 'true' || env.KPM_KPATCH_NEXT == 'true')
+      shell: bash
+      working-directory: device_kernel
+      run: |
+        set -euo pipefail
+        IMAGE_DIR="$GITHUB_WORKSPACE/device_kernel/out/arch/${KERNEL_ARCH}/boot"
+
+        patch_image() {
+          if [[ "${KPM_INLINE:-}" == "true" ]]; then
+            cp patch "$IMAGE_DIR/"
+            (cd "$IMAGE_DIR" && ./patch)
           else
-            python dtbo_tool/src/mkdtboimg.py create $GITHUB_WORKSPACE/device_kernel/out/arch/"${{ env.KERNEL_ARCH }}"/boot/dtbo.img $GITHUB_WORKSPACE/device_kernel/out/arch/"${{ env.KERNEL_ARCH }}"/boot/dts/${{ env.GENERATE_CHIP }}/*.dtbo
+            cp kpimg-linux kptools-linux "$IMAGE_DIR/"
+            (cd "$IMAGE_DIR" && ./kptools-linux -p -k kpimg-linux -i Image -o oImage)
           fi
+          mv -f "$IMAGE_DIR/oImage" "$IMAGE_DIR/Image"
+        }
 
-          if [[ -f "$GITHUB_WORKSPACE/device_kernel/out/arch/"${{ env.KERNEL_ARCH }}"/boot/dtbo.img" ]]; then
-            echo "[+] DTBO generated."
-          else
-            echo "[-] DTBO not generated. Please check your kernel."
-          fi
+        if [[ -f "$IMAGE_DIR/Image.gz-dtb" ]]; then
+          MODE="gz-dtb"
+        elif [[ -f "$IMAGE_DIR/Image.gz" ]]; then
+          MODE="gz"
+        elif [[ -f "$IMAGE_DIR/Image" ]]; then
+          MODE="plain"
+        else
+          echo "::error::No valid Image file found in $IMAGE_DIR."
+          exit 1
+        fi
 
-      - name: Analyze compile error
-        if: ${{ failure() && env.BUILD_DEBUGGER == 'true' }}
-        shell: bash
-        run: |
-          cd $GITHUB_WORKSPACE/device_kernel/
+        case "$MODE" in
+          gz-dtb)
+            if [[ ! -f "include/linux/set_memory.h" ]]; then
+              echo "[-] Kernel lacks set_memory.h; KPM gz-dtb patching not supported."
+              exit 0
+            fi
 
-          cp /tmp/Bin/check_error.sh ./
-          cp /tmp/Bin/pack_error_files.sh ./
+            if compgen -G "$IMAGE_DIR/dts/${GENERATE_CHIP}/*.dtb" > /dev/null; then
+              DTB_PATH="dts"
+            elif compgen -G "$IMAGE_DIR/dts/vendor/${GENERATE_CHIP}/*.dtb" > /dev/null; then
+              DTB_PATH="dts/vendor"
+            else
+              echo "::error::Could not find .dtb files for ${GENERATE_CHIP}, aborting."
+              exit 1
+            fi
 
-          bash check_error.sh
-          bash pack_error_files.sh
+            rm -f "$IMAGE_DIR/Image.gz-dtb" "$IMAGE_DIR/Image.gz"
+            patch_image
+            gzip -c "$IMAGE_DIR/Image" > "$IMAGE_DIR/Image.gz"
+            cat "$IMAGE_DIR/Image.gz" "$IMAGE_DIR/$DTB_PATH/${GENERATE_CHIP}/"*.dtb > "$IMAGE_DIR/Image.gz-dtb"
+            echo "[+] Hooked Image.gz-dtb successfully!"
+            ;;
 
-      - name: KPM Patcher (Experiment)
-        if: env.KPM_ENABLE == 'true' && env.KPM_INLINE == 'true' || env.KPM_KPATCH_NEXT == 'true'
-        shell: bash
-        run: |
-          cd $GITHUB_WORKSPACE/device_kernel/
-          IMAGE_DIR="$GITHUB_WORKSPACE/device_kernel/out/arch/"${{ env.KERNEL_ARCH }}"/boot"
+          gz)
+            rm -f "$IMAGE_DIR/Image.gz"
+            patch_image
+            gzip -c "$IMAGE_DIR/Image" > "$IMAGE_DIR/Image.gz"
+            echo "[+] Hooked Image.gz successfully!"
+            ;;
 
-          if [[ -f "$IMAGE_DIR/Image.gz-dtb" ]]; then
-              MODE="gz-dtb"
+          plain)
+            patch_image
+            echo "[+] Hooked Image successfully!"
+            ;;
+        esac
 
-          elif [[ -f "$IMAGE_DIR/Image.gz" ]]; then
-              MODE="gz"
-
-          elif [[ -f "$IMAGE_DIR/Image" ]]; then
-              MODE="plain"
-
-          else
-              echo "[-] No valid Image file found."
-              false
-
-          fi
-
-          case "$MODE" in
-            gz-dtb)
-              if [ -f "include/linux/set_memory.h" ]; then
-                  if ls $IMAGE_DIR/dts/${{ env.GENERATE_CHIP }}/*.dtb 1> /dev/null 2>&1; then
-                      DTB_PATH="dts"
-                  elif ls $IMAGE_DIR/dts/vendor/${{ env.GENERATE_CHIP }}/*.dtb 1> /dev/null 2>&1; then
-                      DTB_PATH="dts/vendor"
-                  else
-                      echo "[-] Could not found dts, abort."
-                      false
-                  fi
-
-                  rm -f "$IMAGE_DIR/Image.gz-dtb" "$IMAGE_DIR/Image.gz"
-
-                  if [[ "${{ env.KPM_INLINE }}" == "true" ]]; then
-                    cp patch "$IMAGE_DIR/"
-                  else
-                    cp kpimg-linux "$IMAGE_DIR/"
-                    cp kptools-linux "$IMAGE_DIR/"
-                  fi
-
-                  cd "$IMAGE_DIR/" || exit 1
-
-                  if [[ "${{ env.KPM_INLINE }}" == "true" ]]; then
-                    ./patch
-                  else
-                    ./kptools-linux -p -k kptools-linux -i Image -o oImage
-                  fi
-
-                  rm -f Image
-                  mv oImage Image
-                  gzip -c Image > Image.gz
-                  cat Image.gz $DTB_PATH/${{ env.GENERATE_CHIP }}/*.dtb > Image.gz-dtb
-                  echo "[+] Hook Image successfully!"
-              else
-                  echo "[+] Not supported for your kernel!"
-              fi
-
-              ;;
-            gz)
-              rm -f "$IMAGE_DIR/Image.gz"
-
-              if [[ "${{ env.KPM_INLINE }}" == "true" ]]; then
-                cp patch "$IMAGE_DIR/"
-              else
-                cp kpimg-linux "$IMAGE_DIR/"
-                cp kptools-linux "$IMAGE_DIR/"
-              fi
-
-              cd "$IMAGE_DIR/" || exit 1
-
-              if [[ "${{ env.KPM_INLINE }}" == "true" ]]; then
-                ./patch
-              else
-                ./kptools-linux -p -k kptools-linux -i Image -o oImage
-              fi
-
-              rm -f Image
-              mv oImage Image
-              gzip -c Image > Image.gz
-              echo "[+] Hook Image successfully !"
-
-              ;;
-            plain)
-              if [[ "${{ env.KPM_INLINE }}" == "true" ]]; then
-                cp patch "$IMAGE_DIR/"
-              else
-                cp kpimg-linux "$IMAGE_DIR/"
-                cp kptools-linux "$IMAGE_DIR/"
-              fi
-
-              cd "$IMAGE_DIR/" || exit 1
-
-              if [[ "${{ env.KPM_INLINE }}" == "true" ]]; then
-                ./patch
-              else
-                ./kptools-linux -p -k kptools-linux -i Image -o oImage
-              fi
-
-              mv oImage Image
-              echo "[+] Hook Image successfully !"
-
-              ;;
-          esac
-
-      - name: Upload Build Error Files
-        if: ${{ failure() && env.BUILD_DEBUGGER == 'true' }}
-        uses: actions/upload-artifact@v4
-        with:
-          name: compile_error_files
-          path: |
-            device_kernel/error.log
-            device_kernel/error_files.zip
+    - name: Upload Build Error Files
+      if: ${{ failure() && env.BUILD_DEBUGGER == 'true' }}
+      uses: actions/upload-artifact@v7
+      with:
+        name: compile_error_files-${{ env.DEVICE_CODENAME }}
+        path: |
+          device_kernel/error.log
+          device_kernel/error_files.zip
+        if-no-files-found: warn
+        retention-days: 1
