@@ -1,0 +1,130 @@
+name: Build OnePlus 9R UniXNU Kernel
+
+on:
+  workflow_dispatch:
+    inputs:
+      profile:
+        description: Kernel profile
+        type: choice
+        options: [phone, qemu]
+        default: phone
+      stage:
+        description: Build stage
+        type: choice
+        options: [all, bootstrap, libraries, kernel]
+        default: all
+      storage:
+        description: Enable the experimental native UFS probe
+        type: boolean
+        default: false
+  push:
+    branches: [testing]
+    paths:
+      - ".github/workflows/build-ios-lemonades-xnu.yml"
+      - "ios-lemonades/source-lock.json"
+      - "ios-lemonades/board.toml"
+      - "ios-lemonades/bringup/**"
+      - "ios-lemonades/configs/**"
+      - "ios-lemonades/kits/**"
+      - "ios-lemonades/menu/**"
+      - "ios-lemonades/package/**"
+      - "ios-lemonades/scripts/**"
+
+concurrency:
+  group: ios-lemonades-xnu-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  # Synthetic CI-only platform seed, not a handset identifier or secret.
+  UNIXNU_UNIQUE_CHIP_ID: "0x4c454d4f4e414445"
+
+jobs:
+  kernel:
+    name: OnePlus 9R lemonades XNU (hardware untested)
+    runs-on: macos-26
+    timeout-minutes: 120
+    steps:
+      - name: Check out integrated device source
+        uses: actions/checkout@v6
+
+      - name: Check out pinned sources
+        run: |
+          set -euo pipefail
+          PIN_UNIXNU=$(python3 -c "import json;print(json.load(open('ios-lemonades/source-lock.json'))['UniXNU'])")
+          PIN_SHENG=$(python3 -c "import json;print(json.load(open('ios-lemonades/source-lock.json'))['UniXNU-sheng'])")
+          PIN_UEFI=$(python3 -c "import json;print(json.load(open('ios-lemonades/source-lock.json'))['uefi-lemonades'])")
+          git clone https://github.com/UniXNU/UniXNU UniXNU
+          git -C UniXNU checkout "$PIN_UNIXNU"
+          git -C UniXNU submodule update --init --recursive
+          git clone https://github.com/UniXNU/UniXNU-sheng UniXNU-sheng
+          git -C UniXNU-sheng checkout "$PIN_SHENG"
+          git clone https://github.com/soooink/uefi-lemonades uefi-lemonades
+          git -C uefi-lemonades checkout "$PIN_UEFI"
+
+      - name: Install host tools
+        run: |
+          brew install llvm lld dtc mtools
+          echo "$(brew --prefix llvm)/bin" >> "$GITHUB_PATH"
+          python3 -m venv .venv
+          .venv/bin/pip install pytest
+
+      - name: Set up the workspace
+        run: |
+          python3 ios-lemonades/bringup/setup-workspace.py \
+            --workspace work \
+            --unixnu UniXNU \
+            --uefi uefi-lemonades \
+            --sheng UniXNU-sheng
+
+      - name: Run host-side port tests
+        run: |
+          PYTHONPATH=work/tools:work/tests .venv/bin/python -m pytest -q work/tests
+
+      - name: Build the kernel
+        run: |
+          set -euo pipefail
+          cd work
+          LEMONADES_SKIP_STORAGE_BINDING=1 LEMONADES_BASH_X=${{ inputs.storage && '1' || '0' }} \
+          LEMONADES_STORAGE_RECORD=${{ inputs.storage && 'storage-bindings-storage.json' || '' }} \
+          python3 tools/build_lemonades_xnu.py \
+            --stage "${{ inputs.stage || 'all' }}" \
+            --profile "${{ inputs.profile || 'phone' }}" \
+            --crypto-bootstrap prelinked \
+            --pmgr \
+            ${{ inputs.storage && '--native-ufs --early-trace' || '' }} \
+            -j 3
+
+      - name: Collect and validate artifacts
+        if: always()
+        run: |
+          set -euo pipefail
+          mkdir -p artifacts
+          find work/out -name "*.macho" -exec cp {} artifacts/ \; 2>/dev/null || true
+          find work/out -name "*.adt" -exec cp {} artifacts/ \; 2>/dev/null || true
+          find work/out -name "*.log" -exec cp {} artifacts/ \; 2>/dev/null || true
+          if ! find artifacts -maxdepth 1 -type f -name '*.macho' | grep -q .; then
+            echo 'No XNU Mach-O was produced; inspect the kernel log artifact.' >&2
+            exit 1
+          fi
+          shasum -a 256 artifacts/*
+
+      - name: Upload the kernel
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ios-lemonades-kernel
+          path: artifacts/
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Upload the full log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ios-lemonades-kernel-log
+          path: work/out/**/*.log
+          if-no-files-found: ignore
+          retention-days: 14

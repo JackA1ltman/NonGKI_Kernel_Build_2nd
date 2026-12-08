@@ -1,0 +1,70 @@
+name: Build OnePlus 9R UniXNU Firmware
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [testing]
+    paths:
+      - ".github/workflows/build-ios-lemonades-firmware.yml"
+      - "ios-lemonades/source-lock.json"
+      - "ios-lemonades/board.toml"
+
+concurrency:
+  group: ios-lemonades-firmware-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  firmware:
+    name: OnePlus 9R UEFI and header-v2 boot image (hardware untested)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    env:
+      CI_BUILD: "true"
+    steps:
+      - name: Check out integrated device source
+        uses: actions/checkout@v6
+
+      - name: Check out pinned OP9R UEFI source
+        run: |
+          set -euo pipefail
+          PIN_UEFI=$(python3 -c "import json;print(json.load(open('ios-lemonades/source-lock.json'))['uefi-lemonades'])")
+          git clone https://github.com/soooink/uefi-lemonades uefi-lemonades
+          git -C uefi-lemonades checkout "$PIN_UEFI"
+
+      - name: Build OP9R UEFI and boot image
+        working-directory: uefi-lemonades
+        run: |
+          set -euo pipefail
+          bash ./setup_env.sh -p apt
+          python3 build_uefi.py -d lemonades
+
+      - name: Collect and validate firmware
+        run: |
+          set -euo pipefail
+          mkdir -p artifacts
+          test -s uefi-lemonades/Mu-lemonades-0.img
+          cp uefi-lemonades/Mu-lemonades-0.img artifacts/
+          FD=$(find uefi-lemonades/Build/lemonadesPkg -type f -name SILICIUM_UEFI.fd -print -quit)
+          test -n "$FD"
+          cp "$FD" artifacts/
+          python3 - <<'PY'
+          import struct
+          from pathlib import Path
+          image = Path('artifacts/Mu-lemonades-0.img').read_bytes()
+          assert image[:8] == b'ANDROID!', 'not an Android boot image'
+          version = struct.unpack_from('<I', image, 44)[0]
+          assert version == 2, f'expected boot header v2, got {version}'
+          print(f'Validated Android boot header v{version}: {len(image)} bytes')
+          PY
+          sha256sum artifacts/*
+
+      - name: Upload experimental firmware
+        uses: actions/upload-artifact@v4
+        with:
+          name: ios-lemonades-uefi-boot-hardware-untested
+          path: artifacts/
+          if-no-files-found: error
+          retention-days: 14
