@@ -22,7 +22,9 @@ BSD-2-Clause-Patent license are retained.
 - `.github/workflows/build-ios-lemonades-xnu.yml` builds XNU and runs the
   host-side test suite on macOS.
 - `.github/workflows/build-ios-lemonades-firmware.yml` builds the pinned OP9R
-  UEFI firmware and header-v2 boot image on Ubuntu.
+  UEFI firmware and header-v2 boot image on Ubuntu. The local `board.toml`
+  also exposes the pinned public `drivers/DarwinBoot` package to the generic
+  firmware builder; the upstream private workflow normally stages it separately.
 
 The workflows publish host-built artifacts only. They do not download a full
 IPSW, create a userdata image, or flash a device. The CI platform seed is a

@@ -65,7 +65,7 @@ dsc = "Platforms/OnePlus/lemonadesPkg/lemonades.dsc"
 fd = "Build/lemonadesPkg/{target}_CLANGPDB/FV/SILICIUM_UEFI.fd"
 patches = ["Resources/MuPatches/Gic-Spurious.patch", "Resources/MuPatches/Mac-Bash3.patch", "Resources/MuPatches/Dxe-Trace.patch", "Resources/MuPatches/Display-Services-Trace.patch"]
 packages = [
-  "{uefi}", "{uefi}/Platforms/OnePlus", "{tree}/package", "{edk2}",
+  "{uefi}", "{uefi}/Platforms/OnePlus", "{tree}/package", "{tree}/drivers/DarwinBoot", "{edk2}",
   "{uefi}/Common/Mu", "{uefi}/Common/Mu_OEM_Sample",
   "{uefi}/Silicon/Qualcomm", "{uefi}/Silicon/Silicium",
 ]
