@@ -1,4 +1,4 @@
-name: Build OnePlus 9r Series Bakasu
+name: Build OnePlus 9R LineageOS 23.0 BakaSU
 
 on:
   workflow_call:
@@ -12,7 +12,7 @@ env:
   # CHANGED (from 8 series): dropped LD=ld.lld LLVM=1 LLVM_IAS=1, kept BRAND_SHOW_FLAG
   EXTRA_CMDS : "BRAND_SHOW_FLAG=oneplus"
   KERNEL_SOURCE : "https://github.com/LineageOS/android_kernel_oneplus_sm8250.git"
-  KERNEL_BRANCH : "lineage-23.2"
+  KERNEL_BRANCH : "lineage-23.0"
   # CHANGED (from 8 series): AOSP clang r416183b instead of LLVM 20.1.0
   CLANG_SOURCE : "https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86/+archive/refs/heads/android12L-release/clang-r416183b.tar.gz"
   CLANG_BRANCH : ""
@@ -26,7 +26,7 @@ env:
   DEFCONFIG_ORIGIN_IMAGE: ""
   DEFCONFIG_FROM_BOOT: false
   KERNELSU_SOURCE : "https://github.com/Baka-SU/BakaSU.git"
-  KERNELSU_BRANCH : "sync-susfs"
+  KERNELSU_BRANCH : "main"
   KERNELSU_AUTO_GET : "true" # if u want easy setting kernelsu, u can true.
   KERNELSU_AUTO_FORK : "bakasu" # xxksu, rsuntk, next, bakasu and sukisu
   SUSFS_ENABLE : true
@@ -36,7 +36,7 @@ env:
   BOOT_SOURCE : ""
   NEED_DTBO : false
   NEED_SAFE_DTBO : false
-  ROM_TEXT : "OnePlus_9r"
+  ROM_TEXT : "OnePlus_9R_LineageOS_23.0"
 
   # Other env
   PYTHON_VERSION: "3" # Only 2(Ubuntu 22.04 and Ubuntu 20.04) or 3(Any OS Versions).
@@ -70,7 +70,7 @@ env:
 
 jobs:
   build-kernel:
-    name: OnePlus 9r Series (ColorOS 15 A15)
+    name: OnePlus 9R (LineageOS 23.0) (BakaSU + SUSFS)
     # CHANGED (from 8 series): ubuntu-22.04, better match for the older AOSP clang
     runs-on: ubuntu-22.04 # u can changed to ubuntu 22.04, and need container set ubuntu-24.04
     # container: ubuntu:bionic # if u need use arch linux -> archlinux/archlinux:latest or ubuntu 20.04 -> ubuntu:focal

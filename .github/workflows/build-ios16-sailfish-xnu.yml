@@ -1,0 +1,178 @@
+name: Build iOS 16 Sailfish XNU
+
+on:
+  workflow_dispatch:
+    inputs:
+      kernel_config:
+        description: RELEASE / DEVELOPMENT / DEBUG
+        default: DEVELOPMENT
+      keep_going:
+        description: make -k (collect all compile errors in one run)
+        default: "true"
+
+concurrency:
+  group: ios16-sailfish-xnu-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  IOS_DIR: ios-sailfish
+  DXB_REPO: https://github.com/blacktop/darwin-xnu-build
+  DXB_SHA: 663906528d1cd5ea8fde7de6f16de73db9511549
+  MACOS_VERSION: "13.5"
+  KERNEL_CONFIG: ${{ inputs.kernel_config || 'DEVELOPMENT' }}
+  MACHINE_CONFIG: SWEET
+  CCACHE: ccache
+  CCACHE_DIR: /Users/runner/.ccache
+  CCACHE_MAXSIZE: "3G"
+  CCACHE_SLOPPINESS: time_macros,file_macro,include_file_mtime,include_file_ctime,pch_defines
+
+jobs:
+  build:
+    name: Pixel 1 sailfish (xnu-8796 / iOS 16)
+    runs-on: macos-15
+    timeout-minutes: 120
+    steps:
+      - name: Checkout integrated source
+        uses: actions/checkout@v6
+
+      - name: Restore compiler cache
+        uses: actions/cache@v4
+        with:
+          path: /Users/runner/.ccache
+          key: ccache-ios16-sailfish-${{ env.KERNEL_CONFIG }}-${{ github.sha }}
+          restore-keys: |
+            ccache-ios16-sailfish-${{ env.KERNEL_CONFIG }}-
+            ccache-ios16-sailfish-
+
+      - name: Fetch pinned XNU build system
+        run: |
+          set -euo pipefail
+          git init -q dxb
+          git -C dxb fetch -q --depth 1 "$DXB_REPO" "$DXB_SHA"
+          git -C dxb checkout -q FETCH_HEAD
+          rm -f dxb/patches/0[0-9][0-9][0-9]-*
+          cp "$IOS_DIR"/xnu/patches/*.patch "$IOS_DIR"/xnu/patches/*.sh dxb/patches/
+          # The Pixel 1 Kryo is ARMv8.0: do not emit arm64e/LSE instructions.
+          sed -i '' 's/ARCHS="x86_64 arm64e" VALID_ARCHS="x86_64 arm64e"/ARCHS="arm64" VALID_ARCHS="arm64" OTHER_CFLAGS='"'"'$(inherited) -mcpu=kryo'"'"'/' dxb/build.sh
+          grep -q "OTHER_CFLAGS='\$(inherited) -mcpu=kryo'" dxb/build.sh
+          ls dxb/patches
+
+      - name: Prepare macOS build tools
+        run: |
+          set -euo pipefail
+          brew install jq gum bash cmake ninja ccache
+          ccache -M "$CCACHE_MAXSIZE"
+          ccache -z
+          # build.sh only checks that xcodes exists; Xcode is preinstalled.
+          printf '#!/bin/sh\nexit 0\n' | sudo tee /usr/local/bin/xcodes >/dev/null
+          sudo chmod +x /usr/local/bin/xcodes
+          XC=/Applications/Xcode_16.app
+          if [ ! -d "$XC" ]; then
+            echo "Required Xcode 16.0 installation not found at $XC" >&2
+            ls -d /Applications/Xcode*.app >&2 || true
+            exit 1
+          fi
+          echo "DEVELOPER_DIR=$XC/Contents/Developer" >> "$GITHUB_ENV"
+          sudo xcode-select -s "$XC"
+          sw_vers
+          xcodebuild -version
+          xcrun --find iig
+
+      - name: Build Sailfish XNU
+        working-directory: dxb
+        env:
+          MAKEFLAGS: ${{ inputs.keep_going == 'false' && '' || '-k' }}
+        run: |
+          set -o pipefail
+          bash build.sh 2>&1 | tee "$GITHUB_WORKSPACE/xnu-build.log"
+
+      - name: Compiler cache statistics
+        if: always()
+        run: ccache -s
+
+      - name: Upload complete build log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ios16-sailfish-xnu-build-log
+          path: xnu-build.log
+          if-no-files-found: warn
+          retention-days: 14
+
+      - name: Package generated build tree
+        if: always()
+        run: |
+          SDK=$(xcrun --sdk macosx --show-sdk-path)
+          mkdir -p sdk-kernel-platform
+          cp -R "$SDK/System/Library/Frameworks/Kernel.framework/Versions/A/PrivateHeaders/platform" sdk-kernel-platform/ || true
+          if [ -d dxb/build/xnu.obj ] && [ -d dxb/xnu ]; then
+            tar czf buildtree.tgz \
+              --exclude='*.o' --exclude='*.cpo' --exclude='*.a' --exclude='*.dSYM' --exclude='*.unstripped' \
+              --exclude='kernel.development.*' --exclude='.git' \
+              -C dxb build/xnu.obj fakeroot/usr/local/include xnu \
+              -C .. sdk-kernel-platform
+          fi
+
+      - name: Upload generated build tree
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ios16-sailfish-xnu-buildtree
+          path: buildtree.tgz
+          if-no-files-found: warn
+          retention-days: 7
+
+      - name: Inspect closed KDK support libraries
+        if: always()
+        run: |
+          mkdir -p out/kdk-libs
+          for lib in /Library/Developer/KDKs/*/System/Library/KernelSupport/lib*.a; do
+            [ -e "$lib" ] || continue
+            b=$(basename "$lib" .a)
+            ar t "$lib" > "out/kdk-libs/$b.members.txt" 2>&1 || true
+            nm -m "$lib" > "out/kdk-libs/$b.nm.txt" 2>&1 || true
+            lipo -info "$lib" >> out/kdk-libs/arch.txt 2>&1 || true
+          done
+
+      - name: Collect and validate kernel artifacts
+        if: always()
+        run: |
+          set -euo pipefail
+          mkdir -p out kernel-only
+          cp -R dxb/fakeroot/System/Library/Kernels/. out/ 2>/dev/null || true
+          cp dxb/fakeroot/System/Library/Kernels/kernel.* kernel-only/ 2>/dev/null || true
+          rm -rf kernel-only/*.link kernel-only/*.dSYM
+          if compgen -G 'out/kernel.*' > /dev/null; then
+            (cd out && find . -maxdepth 1 -type f -name 'kernel.*' -exec shasum -a 256 {} + > SHA256SUMS)
+          fi
+          if [ -f xnu-build.log ] && grep -E 'Skipping patch .*/0[0-9]{3}-' xnu-build.log; then
+            echo 'One or more Sailfish XNU patches were not applied.' >&2
+            exit 1
+          fi
+          if ! find kernel-only -maxdepth 1 -type f -name 'kernel.*' | grep -q .; then
+            echo 'No XNU kernel was produced; inspect the complete build log.' >&2
+            exit 1
+          fi
+          file kernel-only/kernel.*
+          shasum -a 256 kernel-only/kernel.*
+
+      - name: Upload complete XNU output
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ios16-sailfish-xnu
+          path: out/
+          if-no-files-found: warn
+          retention-days: 14
+
+      - name: Upload XNU Mach-O only
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ios16-sailfish-xnu-kernel-only
+          path: kernel-only/
+          if-no-files-found: warn
+          retention-days: 14
