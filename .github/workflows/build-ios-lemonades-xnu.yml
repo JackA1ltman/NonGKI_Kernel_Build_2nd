@@ -79,9 +79,13 @@ jobs:
             --uefi uefi-lemonades \
             --sheng UniXNU-sheng
 
-      - name: Run host-side port tests
+      - name: Run public host-side port tests
         run: |
-          PYTHONPATH=work/tools:work/tests .venv/bin/python -m pytest -q work/tests
+          set -euo pipefail
+          # Keep hardware-dump/private-payload integration tests out of this
+          # public-source gate. Their inputs are not in the repository.
+          TEST_FILTER="not test_hardware_against_verified_fdt and not test_actual_kernel_and_rejected_mutations and not test_registration_without_text_console and not test_touch_additions_preserve_wait_worker and not test_missing_malformed_and_valid_regions and not test_real_compile_uses_dt_and_excludes_bcm_address and not test_actual_assembly_ring_bounds_and_wrap"
+          PYTHONPATH=work/tools:work/tests .venv/bin/python -m pytest -q work/tests -k "$TEST_FILTER" 2>&1 | tee work/host-tests.log
 
       - name: Build the kernel
         run: |
@@ -112,7 +116,6 @@ jobs:
           shasum -a 256 artifacts/*
 
       - name: Upload the kernel
-        if: always()
         uses: actions/upload-artifact@v4
         with:
           name: ios-lemonades-kernel
@@ -125,6 +128,8 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: ios-lemonades-kernel-log
-          path: work/out/**/*.log
+          path: |
+            work/out/**/*.log
+            work/host-tests.log
           if-no-files-found: ignore
           retention-days: 14

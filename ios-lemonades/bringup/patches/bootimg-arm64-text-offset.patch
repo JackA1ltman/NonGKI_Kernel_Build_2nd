@@ -21,7 +21,7 @@ index 56b147f..4d03c4f 100644
          raise Error('the ARM64 image header does not describe the shim plus the firmware volume')
      return shim
  
-@@ -75,7 +76,7 @@ def build(ctx, uefi, fd, dtb, ramdisk=None, output=None):
+@@ -75,9 +76,9 @@ def build(ctx, uefi, fd, dtb, ramdisk=None, output=None):
          raise Error(f'firmware volume is {len(firmware):#x} bytes, the device config says {size:#x}')
      out = Path(output) if output else ctx.work / 'boot/boot.img'
      out.parent.mkdir(parents=True, exist_ok=True)
@@ -32,3 +32,14 @@ index 56b147f..4d03c4f 100644
          tree = patch_dtb(Path(dtb).read_bytes(), ctx.board.get('bootimg', {}).get('dtb_node', []), scratch)
          if tree[:4] != b'\xd0\x0d\xfe\xed' or struct.unpack_from('>I', tree, 4)[0] != len(tree):
              raise Error('invalid compiled device tree')
+@@ -101,7 +102,9 @@ def build(ctx, uefi, fd, dtb, ramdisk=None, output=None):
+         else:
+             ramdisk_path = scratch / 'ramdisk'
+             ramdisk_path.write_bytes(b'')
+-        command = ['python3', mkbootimg, '--kernel', kernel_path, '--ramdisk', ramdisk_path, '-o', out]
++        tree_path = scratch / 'input.dtb'
++        tree_path.write_bytes(tree)
++        command = ['python3', mkbootimg, '--kernel', kernel_path, '--ramdisk', ramdisk_path, '--dtb', tree_path, '-o', out]
+         for key in MKBOOTIMG_FLAGS:
+             if key in image:
+                 command += [f'--{key}', str(image[key])]
