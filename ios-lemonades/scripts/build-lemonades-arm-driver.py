@@ -66,11 +66,15 @@ while index < len(arguments):
 command.extend([
     "-Wall", "-Wextra", "-Werror", "-Wno-unused-parameter", "-Wno-c99-designator",
     "-Wno-reorder-init-list", "-Wno-deprecated-enum-enum-conversion",
-    # The exported OSSymbol.h keeps a virtual method in a final class; newer
-    # clang (Xcode 26) turns that into -Wunnecessary-virtual-specifier.
-    "-Wno-unnecessary-virtual-specifier",
     "-I", str(ROOT / ".cache/xnu-work/osfmk"),
 ])
+# The exported OSSymbol.h keeps a virtual method in a final class. Xcode 26
+# diagnoses it, but older compilers do not know the corresponding -W option.
+virtual_specifier_flag = "-Wno-unnecessary-virtual-specifier"
+if subprocess.run([command[0], "-x", "c++", "-fsyntax-only", "-Werror",
+                   virtual_specifier_flag, "-"], input="", text=True,
+                  capture_output=True).returncode == 0:
+    command.append(virtual_specifier_flag)
 if args.gic_diagnostics:
     command.append(f"-DLEMONADES_ARMCPU_PHONE_TRACE={int(args.gic_diagnostics == 'phone')}")
 (out / "compile-command.json").write_text(json.dumps(command, indent=2) + "\n")

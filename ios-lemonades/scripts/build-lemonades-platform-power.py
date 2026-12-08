@@ -93,7 +93,6 @@ while i < len(arguments):
         command.append(arg)
     i += 1
 command += ['-Wall', '-Wextra', '-Werror', '-Wno-format',
-            '-Wno-unnecessary-virtual-specifier',
             # Xcode 26 makes the umi-era diagnostic format strings hard errors;
             # they print observation slots only.
             '-Wno-unused-parameter', '-Wno-c99-designator',
@@ -104,6 +103,12 @@ command += ['-Wall', '-Wextra', '-Werror', '-Wno-format',
             '-I', ROOT / '.cache/xnu-work/osfmk',
             '-I', ROOT / 'build/xnu/ios-obj/EXPORT_HDRS/osfmk',
             '-I', OUT]
+# Older compilers reject this Xcode 26-only warning suppression itself.
+virtual_specifier_flag = '-Wno-unnecessary-virtual-specifier'
+if subprocess.run([command[0], '-x', 'c++', '-fsyntax-only', '-Werror',
+                   virtual_specifier_flag, '-'], input='', text=True,
+                  capture_output=True).returncode == 0:
+    command.append(virtual_specifier_flag)
 (OUT / 'compile-command.json').write_text(json.dumps([str(v) for v in command], indent=2) + '\n')
 run(command, cwd=record['directory'])
 raw = obj.read_bytes()

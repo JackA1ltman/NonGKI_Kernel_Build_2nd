@@ -64,6 +64,7 @@ jobs:
           mkdir -p artifacts
           test -s UniXNU/out/lemonades/boot/boot.img
           cp UniXNU/out/lemonades/boot/boot.img artifacts/Mu-lemonades-0.img
+          cp UniXNU/out/lemonades/boot/boot.json artifacts/
           FD=$(find uefi-lemonades/Build/lemonadesPkg -type f -name SILICIUM_UEFI.fd -print -quit)
           test -n "$FD"
           cp "$FD" artifacts/
@@ -72,7 +73,7 @@ jobs:
           from pathlib import Path
           image = Path('artifacts/Mu-lemonades-0.img').read_bytes()
           assert image[:8] == b'ANDROID!', 'not an Android boot image'
-          version = struct.unpack_from('<I', image, 44)[0]
+          version = struct.unpack_from('<I', image, 40)[0]
           assert version == 2, f'expected boot header v2, got {version}'
           print(f'Validated Android boot header v{version}: {len(image)} bytes')
           PY
