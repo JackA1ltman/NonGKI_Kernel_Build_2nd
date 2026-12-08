@@ -34,6 +34,8 @@ jobs:
           PIN_UEFI=$(python3 -c "import json;print(json.load(open('ios-lemonades/source-lock.json'))['uefi-lemonades'])")
           git clone https://github.com/UniXNU/UniXNU UniXNU
           git -C UniXNU checkout "$PIN_UNIXNU"
+          git -C UniXNU apply --check ../ios-lemonades/bringup/patches/bootimg-arm64-text-offset.patch
+          git -C UniXNU apply ../ios-lemonades/bringup/patches/bootimg-arm64-text-offset.patch
           git clone https://github.com/soooink/uefi-lemonades uefi-lemonades
           git -C uefi-lemonades checkout "$PIN_UEFI"
           git -C uefi-lemonades submodule update --init --recursive

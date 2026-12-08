@@ -1,0 +1,34 @@
+diff --git a/scripts/unixnu/bootimg.py b/scripts/unixnu/bootimg.py
+index 56b147f..4d03c4f 100644
+--- a/scripts/unixnu/bootimg.py
++++ b/scripts/unixnu/bootimg.py
+@@ -18,7 +18,7 @@ DEFAULTS = {'header_version': 0, 'base': 0, 'kernel_offset': 0x8000, 'tags_offset': 0x1e00000, 'pagesize': 4096}
+ MKBOOTIMG_FLAGS = ('base', 'kernel_offset', 'tags_offset', 'pagesize', 'header_version', 'ramdisk_offset', 'second_offset', 'cmdline')
+ 
+ 
+-def compile_shim(uefi, base, size, requires_header, scratch):
++def compile_shim(uefi, base, size, requires_header, scratch, text_offset=None):
+     clang, objcopy, nm = tool('clang'), tool('llvm-objcopy', 'brew install llvm'), tool('llvm-nm', 'brew install llvm')
+     source = uefi / 'BootShim/BootShim.S'
+     if not source.is_file():
+@@ -34,7 +34,8 @@ def compile_shim(uefi, base, size, requires_header, scratch):
+     offset = next((int(line.split()[0], 16) for line in symbols.splitlines() if line.endswith(' _Payload')), None)
+     if offset != len(shim):
+         raise Error('a literal pool or padding separates the _Payload label from the appended firmware volume')
+-    if requires_header and (shim[56:60] != b'ARM\x64' or struct.unpack_from('<QQ', shim, 8) != (base, len(shim) + size)):
++    expected_offset = base if text_offset is None else text_offset
++    if requires_header and (shim[56:60] != b'ARM\x64' or struct.unpack_from('<QQ', shim, 8) != (expected_offset, len(shim) + size)):
+         raise Error('the ARM64 image header does not describe the shim plus the firmware volume')
+     return shim
+ 
+@@ -75,7 +76,7 @@ def build(ctx, uefi, fd, dtb, ramdisk=None, output=None):
+         raise Error(f'firmware volume is {len(firmware):#x} bytes, the device config says {size:#x}')
+     out = Path(output) if output else ctx.work / 'boot/boot.img'
+     out.parent.mkdir(parents=True, exist_ok=True)
+     with tempfile.TemporaryDirectory(prefix='unixnu-bootimg-') as scratch_name:
+         scratch = Path(scratch_name)
+-        shim = compile_shim(uefi, base, size, requires_header, scratch)
++        shim = compile_shim(uefi, base, size, requires_header, scratch, image.get('arm64_text_offset'))
+         tree = patch_dtb(Path(dtb).read_bytes(), ctx.board.get('bootimg', {}).get('dtb_node', []), scratch)
+         if tree[:4] != b'\xd0\x0d\xfe\xed' or struct.unpack_from('>I', tree, 4)[0] != len(tree):
+             raise Error('invalid compiled device tree')

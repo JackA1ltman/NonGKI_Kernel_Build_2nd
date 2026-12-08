@@ -81,6 +81,7 @@ BUILDID_STRING = "lemonades-menu-research"
 # Offsets copied from this phone's stock boot_b header.
 [bootimg.image]
 header_version = 2
+arm64_text_offset = 0
 pagesize = 4096
 base = 0
 # Matched to the verified ios-topaz probe header on this handset.

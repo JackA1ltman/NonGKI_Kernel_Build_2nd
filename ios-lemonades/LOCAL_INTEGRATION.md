@@ -25,6 +25,8 @@ BSD-2-Clause-Patent license are retained.
   UEFI firmware and header-v2 boot image on Ubuntu. The local `board.toml`
   also exposes the pinned public `drivers/DarwinBoot` package to the generic
   firmware builder; the upstream private workflow normally stages it separately.
+  A recorded patch also makes the generic packer honor the OP9R BootShim's
+  intentional `text_offset = 0` instead of incorrectly requiring the FD address.
 
 The workflows publish host-built artifacts only. They do not download a full
 IPSW, create a userdata image, or flash a device. The CI platform seed is a
