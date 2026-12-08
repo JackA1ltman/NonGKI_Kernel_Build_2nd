@@ -44,7 +44,7 @@ env:
 jobs:
   kernel:
     name: OnePlus 9R lemonades XNU (hardware untested)
-    runs-on: macos-26
+    runs-on: macos-15
     timeout-minutes: 120
     steps:
       - name: Check out integrated device source
