@@ -36,6 +36,7 @@ jobs:
           git -C UniXNU checkout "$PIN_UNIXNU"
           git clone https://github.com/soooink/uefi-lemonades uefi-lemonades
           git -C uefi-lemonades checkout "$PIN_UEFI"
+          git -C uefi-lemonades submodule update --init --recursive
 
       - name: Install Linux build tools
         run: |
