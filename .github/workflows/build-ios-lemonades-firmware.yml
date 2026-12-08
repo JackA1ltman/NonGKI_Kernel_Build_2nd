@@ -6,6 +6,7 @@ on:
     branches: [testing]
     paths:
       - ".github/workflows/build-ios-lemonades-firmware.yml"
+      - "ios-lemonades/bringup/patches/**"
       - "ios-lemonades/source-lock.json"
       - "ios-lemonades/board.toml"
 
