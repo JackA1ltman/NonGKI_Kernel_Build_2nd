@@ -5361,58 +5361,6 @@ index 000000000..f4dd686bd
 +		unlikely(test_bit(AS_FLAGS_OPEN_REDIRECT, &inode->i_mapping->flags)) && \
 +		susfs_is_current_proc_umounted_app()
 +#endif // #ifndef KSU_SUSFS_DEF_H
-diff --git a/kernel/kallsyms.c b/kernel/kallsyms.c
-index a0c3365c8..08bf53d0f 100644
---- a/kernel/kallsyms.c
-+++ b/kernel/kallsyms.c
-@@ -24,6 +24,9 @@
- #include <linux/ctype.h>
- #include <linux/slab.h>
- #include <linux/compiler.h>
-+#ifdef CONFIG_KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS
-+#include <linux/susfs_def.h>
-+#endif // #ifdef CONFIG_KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS
- 
- #include <asm/sections.h>
- 
-@@ -608,8 +611,37 @@ static int s_show(struct seq_file *m, void *p)
- 		seq_printf(m, "%pK %c %s\t[%s]\n", (void *)iter->value,
- 			   type, iter->name, iter->module_name);
- 	} else
-+
-+#ifndef CONFIG_KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS
- 		seq_printf(m, "%pK %c %s\n", (void *)iter->value,
- 			   iter->type, iter->name);
-+#else
-+	{
-+		if (susfs_starts_with(iter->name, "ksu_") ||
-+			susfs_starts_with(iter->name, "__ksu_") ||
-+			susfs_starts_with(iter->name, "susfs_") ||
-+			susfs_starts_with(iter->name, "ksud") ||
-+			susfs_starts_with(iter->name, "is_ksu_") ||
-+			susfs_starts_with(iter->name, "is_manager_") ||
-+			susfs_starts_with(iter->name, "escape_to_") ||
-+			susfs_starts_with(iter->name, "setup_selinux") ||
-+			susfs_starts_with(iter->name, "track_throne") ||
-+			susfs_starts_with(iter->name, "on_post_fs_data") ||
-+			susfs_starts_with(iter->name, "try_umount") ||
-+			susfs_starts_with(iter->name, "kernelsu") ||
-+			susfs_starts_with(iter->name, "__initcall__kmod_kernelsu") ||
-+			susfs_starts_with(iter->name, "apply_kernelsu") ||
-+			susfs_starts_with(iter->name, "handle_sepolicy") ||
-+			susfs_starts_with(iter->name, "getenforce") ||
-+			susfs_starts_with(iter->name, "setenforce") ||
-+			susfs_starts_with(iter->name, "is_zygote"))
-+		{
-+			return 0;
-+		}
-+		seq_printf(m, "%pK %c %s\n", (void *)iter->value,
-+			   iter->type, iter->name);
-+	}
-+#endif
- 	return 0;
- }
- 
 diff --git a/kernel/sys.c b/kernel/sys.c
 index a7f823224..894750ebc 100644
 --- a/kernel/sys.c
@@ -5507,6 +5455,597 @@ index be6a0ae3e..74cb2154a 100755
  		ret = get_user_pages_remote(tsk, mm, addr, 1,
  				gup_flags, &page, &vma);
  		if (ret <= 0) {
+diff --git a/scripts/kallsyms.c b/scripts/kallsyms.c
+index 6402b0d36..edd2a4dd7 100644
+--- a/scripts/kallsyms.c
++++ b/scripts/kallsyms.c
+@@ -72,12 +72,14 @@ unsigned char best_table[256][2];
+ unsigned char best_table_len[256];
+ 
+ 
++static int ksu_susfs_symbol_hide;
++
+ static void usage(void)
+ {
+ 	fprintf(stderr, "Usage: kallsyms [--all-symbols] "
+ 			"[--symbol-prefix=<prefix char>] "
+ 			"[--page-offset=<CONFIG_PAGE_OFFSET>] "
+-			"[--base-relative] < in.map > out.S\n");
++			"[--base-relative] [--ksu-susfs-symbol-hide] < in.map > out.S\n");
+ 	exit(1);
+ }
+ 
+@@ -203,6 +205,531 @@ static int symbol_in_range(struct sym_entry *s, struct addr_range *ranges,
+ 
+ static int symbol_valid(struct sym_entry *s)
+ {
++	/* KernelSU / susfs symbols, will be removed in compile time when the feature is enabled. */
++	static const char * const ksu_susfs_prefixes[] = {
++		"__initcall__kmod_kernelsu__355_187_kernelsu_init6",
++		"__kcfi_typeid_allowed_for_su",
++		"__kcfi_typeid_always_allow",
++		"__kcfi_typeid_apply_kernelsu_rules",
++		"__kcfi_typeid_delayed_work_timer_fn",
++		"__kcfi_typeid_escape_to_root_for_adb_root",
++		"__kcfi_typeid_getenforce",
++		"__kcfi_typeid_is_ksu_domain",
++		"__kcfi_typeid_ksu_init_symbol_resolver",
++		"__kcfi_typeid_ksu_ksud_exit",
++		"__kcfi_typeid_ksu_ksud_init",
++		"__kcfi_typeid_ksu_persistent_allow_list",
++		"__kcfi_typeid_ksu_selinux_hide_drop_backup_if_unused",
++		"__kcfi_typeid_ksu_selinux_hide_exit",
++		"__kcfi_typeid_ksu_selinux_hide_handle_post_fs_data",
++		"__kcfi_typeid_ksu_selinux_hide_handle_second_stage",
++		"__kcfi_typeid_ksu_selinux_hide_init",
++		"__kcfi_typeid_ksu_throne_tracker_exit",
++		"__kcfi_typeid_ksu_throne_tracker_init",
++		"__kcfi_typeid_manager_or_root",
++		"__kcfi_typeid_noop_llseek",
++		"__kcfi_typeid_only_manager",
++		"__kcfi_typeid_only_root",
++		"__kcfi_typeid_require_load_policy_perm",
++		"__kcfi_typeid_setup_ksu_cred",
++		"__ksu_is_allow_uid",
++		"__ksu_is_allow_uid_for_current",
++		"__param_allow_shell",
++		"__param_block_modules",
++		"__param_force_feature",
++		"__param_norc",
++		"__param_preinit",
++		"__param_str_allow_shell",
++		"__param_str_block_modules",
++		"__param_str_force_feature",
++		"__param_str_norc",
++		"__param_str_preinit",
++		"add_rule",
++		"add_rule_raw",
++		"add_try_umount",
++		"add_type",
++		"add_type_rule",
++		"add_typeattribute",
++		"add_xperm_rule",
++		"add_xperm_rule_raw",
++		"allow_list",
++		"allow_list_count",
++		"allow_shell",
++		"allowed_for_su",
++		"allowlist_mutex",
++		"always_allow",
++		"anon_inode_mnt",
++		"anon_ksu_fops",
++		"anon_ksu_ioctl",
++		"anon_ksu_release",
++		"apply_kernelsu_rules",
++		"backup_sepolicy",
++		"block_modules",
++		"block_modules_param_ops",
++		"block_modules_param_set",
++		"cache_sid",
++		"cached_adbd_sid",
++		"cached_init_sid",
++		"cached_manager_apk_path",
++		"cached_su_sid",
++		"cached_zygote_sid",
++		"check_argv",
++		"check_block",
++		"copy_config_to_buf",
++		"default_non_root_profile",
++		"default_non_root_profile.0",
++		"default_root_profile",
++		"disable_seccomp",
++		"do_check_fastbootd",
++		"do_check_safemode",
++		"do_disable_escape_to_root",
++		"do_get_allow_list",
++		"do_get_allow_list_common",
++		"do_get_app_profile",
++		"do_get_deny_list",
++		"do_get_feature",
++		"do_get_info",
++		"do_get_info_legacy",
++		"do_get_manager_appid",
++		"do_get_sulog_fd",
++		"do_get_wrapper_fd",
++		"do_grant_root",
++		"do_lookup_symbols",
++		"do_manage_mark",
++		"do_new_get_allow_list",
++		"do_new_get_allow_list_common",
++		"do_new_get_deny_list",
++		"do_nuke_ext4_sysfs",
++		"do_persistent_allow_list",
++		"do_report_event",
++		"do_report_event.boot_complete_lock",
++		"do_report_event.post_fs_data_lock",
++		"do_report_event.services_started",
++		"do_set_app_profile",
++		"do_set_feature",
++		"do_set_init_pgrp",
++		"do_set_sepolicy",
++		"do_uid_granted_root",
++		"do_uid_should_umount",
++		"escape_to_root_for_adb_root",
++		"escape_to_root_for_init",
++		"escape_with_root_profile",
++		"fake_cmdline_or_bootconfig",
++		"fake_status",
++		"fake_status_initialize_key",
++		"feature_handlers",
++		"feature_mutex",
++		"feature_names",
++		"filenametr_cmp",
++		"filenametr_hash",
++		"find_kernel_symbol_exact",
++		"find_kernel_symbol_exact_cb",
++		"fops_proxy",
++		"force_feature_param_ops",
++		"force_feature_param_set",
++		"forced_mask",
++		"forced_pending",
++		"forced_values",
++		"fsnotify_ops",
++		"g",
++		"g_watch",
++		"get_avtab_node",
++		"get_pkg_from_apk_dir_path",
++		"get_user_arg_ptr",
++		"getenforce",
++		"handle_sepolicy",
++		"initialize_fake_status",
++		"is_adbd",
++		"is_first_zygote",
++		"is_init",
++		"is_init_second_stage_not_executed",
++		"is_ksu_domain",
++		"is_libadbroot_ok",
++		"is_libadbroot_ok.kLibAdbRoot",
++		"is_manager_apk",
++		"is_selinux_setup",
++		"is_selinux_setup.expected",
++		"is_task_ksu_domain",
++		"is_uid_exist",
++		"is_zygote",
++		"kallsyms_on_each_match_symbol_fn",
++		"kernel_adb_root_feature_get",
++		"kernel_adb_root_feature_set",
++		"KERNEL_SU_RC",
++		"kernel_umount_feature_get",
++		"kernel_umount_feature_set",
++		"kernel_umount_handler",
++		"kernelsu_exit",
++		"kernelsu_init",
++		"ksu_adb_root",
++		"ksu_adb_root_exit",
++		"ksu_adb_root_handle_execveat",
++		"ksu_adb_root_handler",
++		"ksu_adb_root_init",
++		"ksu_advance_original_types",
++		"ksu_allow",
++		"ksu_allowlist_exit",
++		"ksu_allowlist_init",
++		"ksu_allowxperm",
++		"ksu_attribute",
++		"ksu_auditallow",
++		"ksu_auditallowxperm",
++		"ksu_batch_cb",
++		"ksu_batch_entry_cmp",
++		"ksu_batch_key_cmp",
++		"ksu_boot_completed",
++		"ksu_create_file_wrapper",
++		"ksu_cred",
++		"ksu_defer_track_throne",
++		"ksu_deny",
++		"ksu_destroy_sepolicy",
++		"ksu_dontaudit",
++		"ksu_dontauditxperm",
++		"ksu_dup_sepolicy",
++		"ksu_enforce",
++		"ksu_event_queue_close",
++		"ksu_event_queue_destroy",
++		"ksu_event_queue_drop",
++		"ksu_event_queue_has_data",
++		"ksu_event_queue_init",
++		"ksu_event_queue_init.__key",
++		"ksu_event_queue_init.__key.1",
++		"ksu_event_queue_poll",
++		"ksu_event_queue_push",
++		"ksu_event_queue_read",
++		"ksu_exists",
++		"ksu_feature_apply_forced",
++		"ksu_feature_exit",
++		"ksu_feature_init",
++		"ksu_feature_is_forced",
++		"ksu_file_sid",
++		"ksu_file_wrapper_d_ops",
++		"ksu_file_wrapper_init",
++		"ksu_file_wrapper_inode_fops",
++		"ksu_first_match_cb",
++		"ksu_genfscon",
++		"ksu_get_allow_list",
++		"ksu_get_app_profile",
++		"ksu_get_feature",
++		"ksu_get_root_profile",
++		"ksu_handle_execveat",
++		"ksu_handle_execveat_init",
++		"ksu_handle_execveat_ksud",
++		"ksu_handle_execveat_ksud.app_process",
++		"ksu_handle_execveat_ksud.system_bin_init",
++		"ksu_handle_execveat_sucompat",
++		"ksu_handle_faccessat",
++		"ksu_handle_inode_event",
++		"ksu_handle_input_handle_event",
++		"ksu_handle_post_execveat_sucompat",
++		"ksu_handle_setresuid",
++		"ksu_handle_stat",
++		"ksu_handle_sys_read",
++		"ksu_handle_sys_reboot",
++		"ksu_handle_umount",
++		"ksu_handle_vfs_fstat",
++		"ksu_init_symbol_resolver",
++		"ksu_install_fd",
++		"ksu_install_fd_tw_func",
++		"ksu_install_fd_with_permissions",
++		"ksu_install_file_wrapper",
++		"ksu_install_rc_hook",
++		"ksu_install_rc_hook.rc_hooked",
++		"ksu_install_su_fd",
++		"ksu_install_sulog_fd",
++		"ksu_ioctl_handlers",
++		"ksu_is_fastbootd_requested",
++		"ksu_is_init_rc_hook_enabled",
++		"ksu_is_input_hook_enabled",
++		"ksu_is_safe_mode",
++		"ksu_is_safe_mode.safe_mode",
++		"ksu_is_su_session_fd",
++		"ksu_is_uid_granted_root",
++		"ksu_kernel_umount_enabled",
++		"ksu_kernel_umount_exit",
++		"ksu_kernel_umount_init",
++		"ksu_ksud_exit",
++		"ksu_ksud_init",
++		"ksu_load_allow_list",
++		"ksu_lookup_kernel_symbols",
++		"ksu_manager_appid",
++		"ksu_module_blacklist_exit",
++		"ksu_module_blacklist_init",
++		"ksu_module_mounted",
++		"ksu_no_custom_rc",
++		"ksu_observer_exit",
++		"ksu_observer_init",
++		"ksu_ops",
++		"ksu_original_types_generation",
++		"ksu_original_types_limit",
++		"ksu_original_types_policy",
++		"ksu_permissive",
++		"ksu_persistent_allow_list",
++		"ksu_preinit_enabled",
++		"ksu_preinit_enabled_param",
++		"ksu_preinit_exit",
++		"ksu_preinit_file",
++		"ksu_preinit_handle_execve",
++		"ksu_preinit_handle_post_execveat",
++		"ksu_preinit_init",
++		"ksu_preinit_release",
++		"ksu_preinit_runner_end",
++		"ksu_preinit_runner_start",
++		"ksu_prune_allowlist",
++		"ksu_put_app_profile",
++		"ksu_put_root_profile",
++		"ksu_rc_len",
++		"ksu_rc_pos",
++		"ksu_register_feature_handler",
++		"ksu_resolve_symbol_for_functable_hook",
++		"ksu_seccomp_allow_cache",
++		"ksu_seccomp_clear_cache",
++		"ksu_selinux_hide_drop_backup_if_unused",
++		"ksu_selinux_hide_enabled",
++		"ksu_selinux_hide_exit",
++		"ksu_selinux_hide_handle_post_fs_data",
++		"ksu_selinux_hide_handle_second_stage",
++		"ksu_selinux_hide_init",
++		"ksu_selinux_hide_running",
++		"ksu_selinux_inode",
++		"ksu_selinux_superblock",
++		"ksu_set_app_profile",
++		"ksu_set_feature",
++		"ksu_set_original_types",
++		"ksu_setuid_hook_exit",
++		"ksu_setuid_hook_init",
++		"ksu_setup_preinit_file",
++		"ksu_sha256",
++		"ksu_shell_su_adb_only",
++		"ksu_shell_su_adb_only_exit",
++		"ksu_shell_su_adb_only_init",
++		"ksu_shell_su_allowed_for_current",
++		"ksu_su_compat_enabled",
++		"ksu_sucompat_exit",
++		"ksu_sucompat_init",
++		"ksu_sulog_capture",
++		"ksu_sulog_capture_sucompat",
++		"ksu_sulog_emit_grant_root",
++		"ksu_sulog_emit_pending",
++		"ksu_sulog_enabled",
++		"ksu_sulog_events_exit",
++		"ksu_sulog_events_init",
++		"ksu_sulog_exit",
++		"ksu_sulog_fd_active",
++		"ksu_sulog_fd_exit",
++		"ksu_sulog_fd_init",
++		"ksu_sulog_fd_lock",
++		"ksu_sulog_fops",
++		"ksu_sulog_get_queue",
++		"ksu_sulog_init",
++		"ksu_sulog_is_enabled",
++		"ksu_sulog_poll",
++		"ksu_sulog_read",
++		"ksu_sulog_release",
++		"ksu_supercall_cleanup_state",
++		"ksu_supercall_dump_commands",
++		"ksu_supercall_handle_ioctl",
++		"ksu_supercall_handle_ioctl._rs",
++		"ksu_supercall_handle_ioctl._rs.1",
++		"ksu_supercall_reboot_handler",
++		"ksu_supercalls_exit",
++		"ksu_supercalls_init",
++		"ksu_throne_tracker_exit",
++		"ksu_throne_tracker_init",
++		"ksu_track_throne_tw_func",
++		"ksu_type",
++		"ksu_type_change",
++		"ksu_type_is_original",
++		"ksu_type_member",
++		"ksu_type_transition",
++		"ksu_typeattribute",
++		"ksu_uid_should_umount",
++		"ksu_unregister_feature_handler",
++		"ksu_wrapper_compat_ioctl",
++		"ksu_wrapper_copy_file_range",
++		"ksu_wrapper_d_dname",
++		"ksu_wrapper_d_release",
++		"ksu_wrapper_fadvise",
++		"ksu_wrapper_fallocate",
++		"ksu_wrapper_fasync",
++		"ksu_wrapper_flock",
++		"ksu_wrapper_flush",
++		"ksu_wrapper_fsync",
++		"ksu_wrapper_get_unmapped_area",
++		"ksu_wrapper_iopoll",
++		"ksu_wrapper_iterate",
++		"ksu_wrapper_iterate_shared",
++		"ksu_wrapper_llseek",
++		"ksu_wrapper_lock",
++		"ksu_wrapper_mmap",
++		"ksu_wrapper_open",
++		"ksu_wrapper_poll",
++		"ksu_wrapper_read",
++		"ksu_wrapper_read_iter",
++		"ksu_wrapper_release",
++		"ksu_wrapper_remap_file_range",
++		"ksu_wrapper_sendpage",
++		"ksu_wrapper_setlease",
++		"ksu_wrapper_show_fdinfo",
++		"ksu_wrapper_splice_read",
++		"ksu_wrapper_splice_write",
++		"ksu_wrapper_unlocked_ioctl",
++		"ksu_wrapper_write",
++		"ksu_wrapper_write_iter",
++		"ksud_path",
++		"LH_SUS_PATH_LOOP",
++		"load_module_rc_once",
++		"load_module_rc_once.loaded",
++		"lookup_symbol_variant_cb",
++		"manager_or_root",
++		"module_rc_buf",
++		"module_rc_len",
++		"module_rc_pos",
++		"mount_list",
++		"mount_list_lock",
++		"my_actor",
++		"my_uname",
++		"nuke_ext4_sysfs",
++		"on_boot_completed",
++		"on_module_mounted",
++		"on_post_fs_data",
++		"on_post_fs_data.done",
++		"only_manager",
++		"only_root",
++		"orig_read",
++		"orig_read_iter",
++		"priority_uid_filter_bitmap",
++		"put_perm_data",
++		"read_iter_proxy",
++		"read_proxy",
++		"require_load_policy_perm",
++		"reset_avc_cache",
++		"root_groups",
++		"sdcard_cleanup_dwork",
++		"sdcard_cleanup_scheduled",
++		"search_manager",
++		"selinux_hide_feature_get",
++		"selinux_hide_feature_set",
++		"selinux_hide_handler",
++		"selinux_hide_mutex",
++		"set_type_state",
++		"setenforce",
++		"setup_groups",
++		"setup_ksu_cred",
++		"setup_ld_preload",
++		"setup_ld_preload.kLdLibraryPath",
++		"setup_ld_preload.kLdPreload",
++		"setup_mount_ns",
++		"setup_selinux",
++		"sh_path",
++		"shell_su_adb_only_feature_get",
++		"shell_su_adb_only_feature_set",
++		"shell_su_adb_only_handler",
++		"su_compat_feature_get",
++		"su_compat_feature_set",
++		"su_compat_handler",
++		"su_path",
++		"sulog_feature_get",
++		"sulog_feature_set",
++		"sulog_handler",
++		"sulog_queue",
++		"SUS_AVD_ALLOWED_HLIST",
++		"sus_path_uid_filter_bitmap",
++		"SUS_TYPE_HLIST",
++		"susfs_add_sus_avd_allowed_by_type",
++		"susfs_add_sus_avd_allowed_by_type._rs",
++		"susfs_add_sus_map",
++		"susfs_add_sus_path",
++		"susfs_add_sus_path_loop",
++		"susfs_add_sus_type",
++		"susfs_add_sus_type._rs",
++		"susfs_alloc_non_unshare_ksu_vfsmnt",
++		"susfs_bootconfig_fake_list",
++		"susfs_enable_log",
++		"susfs_extra_works",
++		"susfs_fake_bootconfig_value",
++		"susfs_fake_cmdline_or_bootconfig_seqlock",
++		"susfs_fake_qstr_name",
++		"susfs_get_current_sid",
++		"susfs_get_enabled_features",
++		"susfs_get_non_sus_mnt_id_from_mnt",
++		"susfs_get_non_sus_vfsmnt_from_vfsmnt",
++		"susfs_get_sid_from_name",
++		"susfs_handle_sdcard_inode_event",
++		"susfs_init",
++		"susfs_init_sid",
++		"susfs_is_avc_log_spoofing_enabled",
++		"susfs_is_current_init_domain",
++		"susfs_is_current_ksu_domain",
++		"susfs_is_current_zygote_domain",
++		"susfs_is_current_zygote_next_domain",
++		"susfs_is_fake_cmdline_or_bootconfig_buffer_set",
++		"susfs_is_hide_sus_mnts_for_non_su_procs_enabled",
++		"susfs_is_inode_sus_path",
++		"susfs_is_log_enabled",
++		"susfs_is_priority_uid_filtered",
++		"susfs_is_sdcard_android_data_not_decrypted",
++		"susfs_is_sid_equal",
++		"susfs_is_sus_type_rcu",
++		"susfs_is_uid_allowed_for_sus_path",
++		"susfs_is_uname_spoof_buffer_set",
++		"susfs_ksu_sid",
++		"susfs_mutex_lock_priority_uid_filter",
++		"susfs_mutex_lock_sus_avd_allowed_hlist",
++		"susfs_mutex_lock_sus_path",
++		"susfs_mutex_lock_sus_path_uid_filter",
++		"susfs_mutex_lock_sus_type",
++		"susfs_parse_priority_app_names",
++		"susfs_parse_priority_app_strings",
++		"susfs_parse_sus_path_app_names",
++		"susfs_parse_sus_path_app_strings",
++		"susfs_priority_app_strings",
++		"susfs_priority_app_strings_running",
++		"susfs_priority_app_strings_worker",
++		"susfs_priv_app_sid",
++		"susfs_run_extra_works",
++		"susfs_sdcard_cleanup_fn",
++		"susfs_sdcard_monitor_fn",
++		"susfs_security_compute_av_user",
++		"susfs_security_context_str_to_sid",
++		"susfs_security_context_to_sid",
++		"susfs_security_context_to_sid_core",
++		"susfs_security_context_to_sid_default",
++		"susfs_security_context_to_sid_force",
++		"susfs_set_avc_log_spoofing",
++		"susfs_set_batch_sid",
++		"susfs_set_cmdline_or_bootconfig",
++		"susfs_set_hide_sus_mnts_for_non_su_procs",
++		"susfs_set_priority_uid_filter",
++		"susfs_set_priority_uid_filter.is_uid_filter_set_before",
++		"susfs_set_sus_path_uid_filter",
++		"susfs_set_sus_path_uid_filter.is_uid_filter_set_before",
++		"susfs_set_uname",
++		"susfs_show_mountinfo",
++		"susfs_show_variant",
++		"susfs_show_version",
++		"susfs_show_vfsmnt",
++		"susfs_show_vfsstat",
++		"susfs_spoof_avd_allowed_rcu",
++		"susfs_spoof_cmdline_or_bootconfig",
++		"susfs_spoof_uname",
++		"susfs_srcu_sus_path_loop",
++		"susfs_srcu_sus_path_loop_srcu_data",
++		"susfs_start_sdcard_monitor_fn",
++		"susfs_sus_path_app_strings",
++		"susfs_sus_path_app_strings_running",
++		"susfs_sus_path_app_strings_worker",
++		"susfs_switch_to_ksu_domain",
++		"susfs_uname_seqlock",
++		"susfs_zygote_next_sid",
++		"susfs_zygote_sid",
++		"throne_tracker_mutex",
++		"track_throne",
++		"volumedown_pressed_count",
++		"volumeup_pressed_count",
++		NULL
++	};
++
+ 	/* Symbols which vary between passes.  Passes 1 and 2 must have
+ 	 * identical symbol lists.  The kallsyms_* symbols below are only added
+ 	 * after pass 1, they would be included in pass 2 when --all-symbols is
+@@ -258,6 +785,14 @@ static int symbol_valid(struct sym_entry *s)
+ 			return 0;
+ 	}
+ 
++	if (ksu_susfs_symbol_hide) {
++		const char * const *p;
++
++		for (p = ksu_susfs_prefixes; *p; p++)
++			if (!strcmp(sym_name, *p))
++				return 0;
++	}
++
+ 	/* Exclude symbols which vary between passes. */
+ 	for (i = 0; special_symbols[i]; i++)
+ 		if (strcmp(sym_name, special_symbols[i]) == 0)
+@@ -759,6 +1294,8 @@ int main(int argc, char **argv)
+ 		for (i = 1; i < argc; i++) {
+ 			if(strcmp(argv[i], "--all-symbols") == 0)
+ 				all_symbols = 1;
++			else if (strcmp(argv[i], "--ksu-susfs-symbol-hide") == 0)
++				ksu_susfs_symbol_hide = 1;
+ 			else if (strcmp(argv[i], "--absolute-percpu") == 0)
+ 				absolute_percpu = 1;
+ 			else if (strncmp(argv[i], "--symbol-prefix=", 16) == 0) {
+diff --git a/scripts/link-vmlinux.sh b/scripts/link-vmlinux.sh
+index 627af8a17..46314d3c7 100644
+--- a/scripts/link-vmlinux.sh
++++ b/scripts/link-vmlinux.sh
+@@ -187,6 +187,10 @@ kallsyms()
+ 		kallsymopt="${kallsymopt} --all-symbols"
+ 	fi
+ 
++	if [ -n "${CONFIG_KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS}" ]; then
++		kallsymopt="${kallsymopt} --ksu-susfs-symbol-hide"
++	fi
++
+ 	if [ -n "${CONFIG_KALLSYMS_ABSOLUTE_PERCPU}" ]; then
+ 		kallsymopt="${kallsymopt} --absolute-percpu"
+ 	fi
 diff --git a/security/selinux/avc.c b/security/selinux/avc.c
 index a16c72c2a..fd4b10e75 100644
 --- a/security/selinux/avc.c
