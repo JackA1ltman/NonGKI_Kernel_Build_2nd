@@ -2131,7 +2131,7 @@ index e6019ede6..7f41bddee 100644
  		return -ENOMEM;
 diff --git a/fs/susfs.c b/fs/susfs.c
 new file mode 100644
-index 000000000..72a363895
+index 000000000..71818e5fb
 --- /dev/null
 +++ b/fs/susfs.c
 @@ -0,0 +1,2749 @@
@@ -4660,9 +4660,9 @@ index 000000000..72a363895
 +	struct fsnotify_mark *mark;
 +};
 +
-+static struct fsnotify_group *g;
++static struct fsnotify_group *susfs_fsnotify_group;
 +
-+static struct watch_dir g_watch = { .path = "/data/media/0", // we choose the underlying f2fs /data/media/0 instead of the FUSE /sdcard
++static struct watch_dir susfs_watch_dir_data_media_0 = { .path = "/data/media/0", // we choose the underlying f2fs /data/media/0 instead of the FUSE /sdcard
 +									.mask = (FS_EVENT_ON_CHILD | FS_ISDIR | FS_OPEN_PERM) };
 +
 +static int add_mark_on_inode(struct inode *inode, u32 mask,
@@ -4681,17 +4681,17 @@ index 000000000..72a363895
 +	SUSFS_LOGI("/sdcard is decrypted\n");
 +	SUSFS_LOGI("cleaning up fsnotify sdcard watch\n");
 +
-+	grp = xchg(&g, NULL);
++	grp = xchg(&susfs_fsnotify_group, NULL);
 +	if (grp)
 +		fsnotify_destroy_group(grp);
 +
-+	inode = xchg(&g_watch.inode, NULL);
++	inode = xchg(&susfs_watch_dir_data_media_0.inode, NULL);
 +	if (inode)
 +		iput(inode);
 +
-+	if (g_watch.kpath.mnt) {
-+		path_put(&g_watch.kpath);
-+		memset(&g_watch.kpath, 0, sizeof(g_watch.kpath));
++	if (susfs_watch_dir_data_media_0.kpath.mnt) {
++		path_put(&susfs_watch_dir_data_media_0.kpath);
++		memset(&susfs_watch_dir_data_media_0.kpath, 0, sizeof(susfs_watch_dir_data_media_0.kpath));
 +	}
 +}
 +
@@ -4776,17 +4776,17 @@ index 000000000..72a363895
 +
 +/* From KernelSU */
 +#if LINUX_VERSION_CODE >= KERNEL_VERSION(4, 18, 0)
-+	fsnotify_init_mark(m, g);
++	fsnotify_init_mark(m, susfs_fsnotify_group);
 +	m->mask = mask;
 +	ret = fsnotify_add_inode_mark(m, inode, 0);
 +#elif LINUX_VERSION_CODE >= KERNEL_VERSION(4, 12, 0)
-+	fsnotify_init_mark(m, g);
++	fsnotify_init_mark(m, susfs_fsnotify_group);
 +	m->mask = mask;
 +	ret = fsnotify_add_mark(m, inode, NULL, 0);
 +#else
 +	fsnotify_init_mark(m, m_free);
 +	m->mask = mask;
-+	ret = fsnotify_add_mark(m, g, inode, NULL, 0);
++	ret = fsnotify_add_mark(m, susfs_fsnotify_group, inode, NULL, 0);
 +#endif
 +
 +	/* Drop caller's initial reference; group/connector holds its own on success. */
@@ -4840,13 +4840,13 @@ index 000000000..72a363895
 +		susfs_disable_sdcard_not_decrypted();
 +		return PTR_ERR(grp);
 +	}
-+	WRITE_ONCE(g, grp);
++	WRITE_ONCE(susfs_fsnotify_group, grp);
 +
-+	ret = watch_one_dir(&g_watch);
++	ret = watch_one_dir(&susfs_watch_dir_data_media_0);
 +
 +	SUSFS_LOGI("ret: %d\n", ret);
 +	if (ret) {
-+		grp = xchg(&g, NULL);
++		grp = xchg(&susfs_fsnotify_group, NULL);
 +		if (grp)
 +			fsnotify_destroy_group(grp);
 +		susfs_disable_sdcard_not_decrypted();
@@ -5481,7 +5481,7 @@ index 0879df74f..23c4b1184 100644
  				gup_flags, &page, &vma, NULL);
  		if (ret <= 0) {
 diff --git a/scripts/kallsyms.c b/scripts/kallsyms.c
-index b43531899..a8b0f574e 100644
+index b43531899..833850fe9 100644
 --- a/scripts/kallsyms.c
 +++ b/scripts/kallsyms.c
 @@ -72,11 +72,13 @@ unsigned char best_table[256][2];
@@ -5499,7 +5499,7 @@ index b43531899..a8b0f574e 100644
  	exit(1);
  }
  
-@@ -202,6 +204,531 @@ static int symbol_in_range(struct sym_entry *s, struct addr_range *ranges,
+@@ -202,6 +204,580 @@ static int symbol_in_range(struct sym_entry *s, struct addr_range *ranges,
  
  static int symbol_valid(struct sym_entry *s)
  {
@@ -5524,6 +5524,8 @@ index b43531899..a8b0f574e 100644
 +		"__kcfi_typeid_ksu_selinux_hide_init",
 +		"__kcfi_typeid_ksu_throne_tracker_exit",
 +		"__kcfi_typeid_ksu_throne_tracker_init",
++		"__kcfi_typeid_ksu_uid_policy_get_event_fd",
++		"__kcfi_typeid_ksu_uid_policy_get_snapshot",
 +		"__kcfi_typeid_manager_or_root",
 +		"__kcfi_typeid_noop_llseek",
 +		"__kcfi_typeid_only_manager",
@@ -5629,7 +5631,6 @@ index b43531899..a8b0f574e 100644
 +		"forced_pending",
 +		"forced_values",
 +		"fsnotify_ops",
-+		"g",
 +		"g_watch",
 +		"get_avtab_node",
 +		"get_pkg_from_apk_dir_path",
@@ -5705,11 +5706,15 @@ index b43531899..a8b0f574e 100644
 +		"ksu_file_wrapper_init",
 +		"ksu_file_wrapper_inode_fops",
 +		"ksu_first_match_cb",
++		"ksu_free_mark",
++		"ksu_fsnotify_group",
 +		"ksu_genfscon",
 +		"ksu_get_allow_list",
 +		"ksu_get_app_profile",
 +		"ksu_get_feature",
 +		"ksu_get_root_profile",
++		"ksu_get_uid_policy_snapshot",
++		"ksu_get_user_arg_ptr",
 +		"ksu_handle_execveat",
 +		"ksu_handle_execveat_init",
 +		"ksu_handle_execveat_ksud",
@@ -5735,6 +5740,7 @@ index b43531899..a8b0f574e 100644
 +		"ksu_install_rc_hook.rc_hooked",
 +		"ksu_install_su_fd",
 +		"ksu_install_sulog_fd",
++		"ksu_invalidate_manager_uid",
 +		"ksu_ioctl_handlers",
 +		"ksu_is_fastbootd_requested",
 +		"ksu_is_init_rc_hook_enabled",
@@ -5793,6 +5799,7 @@ index b43531899..a8b0f574e 100644
 +		"ksu_selinux_superblock",
 +		"ksu_set_app_profile",
 +		"ksu_set_feature",
++		"ksu_set_manager_appid",
 +		"ksu_set_original_types",
 +		"ksu_setuid_hook_exit",
 +		"ksu_setuid_hook_init",
@@ -5841,8 +5848,16 @@ index b43531899..a8b0f574e 100644
 +		"ksu_type_member",
 +		"ksu_type_transition",
 +		"ksu_typeattribute",
++		"ksu_uid_policy_changed",
++		"ksu_uid_policy_generation",
++		"ksu_uid_policy_get_event_fd",
++		"ksu_uid_policy_get_event_fd.__key",
++		"ksu_uid_policy_get_snapshot",
++		"ksu_uid_policy_mutex",
++		"ksu_uid_policy_notify",
 +		"ksu_uid_should_umount",
 +		"ksu_unregister_feature_handler",
++		"ksu_watch_dir_data_system",
 +		"ksu_wrapper_compat_ioctl",
 +		"ksu_wrapper_copy_file_range",
 +		"ksu_wrapper_d_dname",
@@ -5894,8 +5909,11 @@ index b43531899..a8b0f574e 100644
 +		"on_post_fs_data.done",
 +		"only_manager",
 +		"only_root",
++		"OPEN_REDIRECT_HLIST",
 +		"orig_read",
 +		"orig_read_iter",
++		"policy_generation",
++		"policy_wait",
 +		"priority_uid_filter_bitmap",
 +		"put_perm_data",
 +		"read_iter_proxy",
@@ -5932,10 +5950,13 @@ index b43531899..a8b0f574e 100644
 +		"sulog_handler",
 +		"sulog_queue",
 +		"SUS_AVD_ALLOWED_HLIST",
++		"SUS_KSTAT_HLIST",
 +		"sus_path_uid_filter_bitmap",
 +		"SUS_TYPE_HLIST",
++		"susfs_add_open_redirect",
 +		"susfs_add_sus_avd_allowed_by_type",
 +		"susfs_add_sus_avd_allowed_by_type._rs",
++		"susfs_add_sus_kstat",
 +		"susfs_add_sus_map",
 +		"susfs_add_sus_path",
 +		"susfs_add_sus_path_loop",
@@ -5943,11 +5964,13 @@ index b43531899..a8b0f574e 100644
 +		"susfs_add_sus_type._rs",
 +		"susfs_alloc_non_unshare_ksu_vfsmnt",
 +		"susfs_bootconfig_fake_list",
++		"susfs_disable_sdcard_not_decrypted",
 +		"susfs_enable_log",
 +		"susfs_extra_works",
 +		"susfs_fake_bootconfig_value",
 +		"susfs_fake_cmdline_or_bootconfig_seqlock",
 +		"susfs_fake_qstr_name",
++		"susfs_fsnotify_group",
 +		"susfs_get_current_sid",
 +		"susfs_get_enabled_features",
 +		"susfs_get_non_sus_mnt_id_from_mnt",
@@ -5963,20 +5986,31 @@ index b43531899..a8b0f574e 100644
 +		"susfs_is_current_zygote_next_domain",
 +		"susfs_is_fake_cmdline_or_bootconfig_buffer_set",
 +		"susfs_is_hide_sus_mnts_for_non_su_procs_enabled",
++		"susfs_is_inode_sus_kstat",
 +		"susfs_is_inode_sus_path",
 +		"susfs_is_log_enabled",
 +		"susfs_is_priority_uid_filtered",
 +		"susfs_is_sdcard_android_data_not_decrypted",
 +		"susfs_is_sid_equal",
++		"susfs_is_sign_of_zn",
 +		"susfs_is_sus_type_rcu",
 +		"susfs_is_uid_allowed_for_sus_path",
 +		"susfs_is_uname_spoof_buffer_set",
++		"susfs_is_vma_addr_sus",
 +		"susfs_ksu_sid",
++		"susfs_mark_inode_sus_kstat",
++		"susfs_mark_sus_vma_addr_end_for_zn",
++		"susfs_mutex_lock_open_redirect",
 +		"susfs_mutex_lock_priority_uid_filter",
 +		"susfs_mutex_lock_sus_avd_allowed_hlist",
++		"susfs_mutex_lock_sus_kstat",
 +		"susfs_mutex_lock_sus_path",
 +		"susfs_mutex_lock_sus_path_uid_filter",
 +		"susfs_mutex_lock_sus_type",
++		"susfs_open_redirect_spoof_do_proc_readlink",
++		"susfs_open_redirect_spoof_do_sys_openat",
++		"susfs_open_redirect_spoof_show_map_vma_srcu",
++		"susfs_open_redirect_spoof_vfs_readlink",
 +		"susfs_parse_priority_app_names",
 +		"susfs_parse_priority_app_strings",
 +		"susfs_parse_sus_path_app_names",
@@ -6011,18 +6045,33 @@ index b43531899..a8b0f574e 100644
 +		"susfs_spoof_avd_allowed_rcu",
 +		"susfs_spoof_cmdline_or_bootconfig",
 +		"susfs_spoof_uname",
++		"susfs_srcu_open_redirect",
++		"susfs_srcu_open_redirect_srcu_data",
 +		"susfs_srcu_sus_path_loop",
 +		"susfs_srcu_sus_path_loop_srcu_data",
 +		"susfs_start_sdcard_monitor_fn",
++		"susfs_sus_kstat_spoof_generic_fillattr",
++		"susfs_sus_kstat_spoof_inotify_fdinfo",
++		"susfs_sus_kstat_spoof_proc_fd_seq_show",
++		"susfs_sus_kstat_spoof_show_map_vma",
++		"susfs_sus_kstat_spoof_vfs_statfs",
 +		"susfs_sus_path_app_strings",
 +		"susfs_sus_path_app_strings_running",
 +		"susfs_sus_path_app_strings_worker",
++		"susfs_sus_vma_addr_end",
++		"susfs_sus_vma_addr_start",
 +		"susfs_switch_to_ksu_domain",
 +		"susfs_uname_seqlock",
++		"susfs_update_sus_kstat",
++		"susfs_watch_dir_data_media_0",
 +		"susfs_zygote_next_sid",
 +		"susfs_zygote_sid",
 +		"throne_tracker_mutex",
 +		"track_throne",
++		"uid_policy_fops",
++		"uid_policy_poll",
++		"uid_policy_read",
++		"uid_policy_release",
 +		"volumedown_pressed_count",
 +		"volumeup_pressed_count",
 +		NULL
@@ -6031,7 +6080,7 @@ index b43531899..a8b0f574e 100644
  	/* Symbols which vary between passes.  Passes 1 and 2 must have
  	 * identical symbol lists.  The kallsyms_* symbols below are only added
  	 * after pass 1, they would be included in pass 2 when --all-symbols is
-@@ -262,6 +789,14 @@ static int symbol_valid(struct sym_entry *s)
+@@ -262,6 +838,14 @@ static int symbol_valid(struct sym_entry *s)
  			return 0;
  	}
  
@@ -6046,7 +6095,7 @@ index b43531899..a8b0f574e 100644
  	/* Exclude symbols which vary between passes. */
  	for (i = 0; special_symbols[i]; i++)
  		if (strcmp(sym_name, special_symbols[i]) == 0)
-@@ -771,6 +1306,8 @@ int main(int argc, char **argv)
+@@ -771,6 +1355,8 @@ int main(int argc, char **argv)
  		for (i = 1; i < argc; i++) {
  			if(strcmp(argv[i], "--all-symbols") == 0)
  				all_symbols = 1;
