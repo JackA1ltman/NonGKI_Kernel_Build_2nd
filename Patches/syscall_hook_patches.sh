@@ -13,12 +13,11 @@ patch_files=(
     drivers/input/input.c
     security/security.c
     security/selinux/hooks.c
-    security/selinux/ss/services.c
     kernel/reboot.c
     kernel/sys.c
 )
 
-PATCH_LEVEL="2.2"
+PATCH_LEVEL="2.3"
 KERNEL_VERSION=$(head -n 3 Makefile | grep -E 'VERSION|PATCHLEVEL' | awk '{print $3}' | paste -sd '.')
 FIRST_VERSION=$(echo "$KERNEL_VERSION" | awk -F '.' '{print $1}')
 SECOND_VERSION=$(echo "$KERNEL_VERSION" | awk -F '.' '{print $2}')
@@ -43,8 +42,49 @@ for i in "${patch_files[@]}"; do
     fs/exec.c)
         echo "======================================"
 
-        sed -i '/int do_execve(struct filename \*filename,/i\#ifdef CONFIG_KSU\n__attribute__((hot))\nextern int ksu_handle_execveat(int *fd, struct filename **filename_ptr,\n\t\t\t\tvoid *argv, void *envp, int *flags);\n#endif\n' fs/exec.c
-        sed -i '/return do_execveat_common(AT_FDCWD, filename, argv, envp, 0);/i\#ifdef CONFIG_KSU\n\tksu_handle_execveat((int \*)AT_FDCWD, \&filename, \&argv, \&envp, 0);\n#endif\n' fs/exec.c
+        if grep -rqw --include="*.c" --include="*.h" "ksu_handle_post_execveat" "drivers/kernelsu/" >/dev/null 2>&1; then
+            if (( FIRST_VERSION > 5 || (FIRST_VERSION == 5 && SECOND_VERSION >= 9) )); then
+                sed -i '/^static int do_execveat_common(/i\#ifdef CONFIG_KSU\n__attribute__((hot))\nextern int ksu_handle_execveat(int *fd, struct filename **filename_ptr,\n\t\t\t\tvoid *argv, void *envp, int *flags);\n__attribute__((hot))\nextern int ksu_handle_post_execveat(int *fd, struct filename **filename_ptr,\n\t\t\t\tvoid *argv, void *envp, int *flags, int *retval);\n#endif\n' fs/exec.c
+                sed -i '/^static int do_execveat_common(/,/^}/{
+                    /return PTR_ERR(filename);/a\#ifdef CONFIG_KSU\n\tksu_handle_execveat(&fd, &filename, &argv, &envp, &flags);\n#endif
+                    /^out_ret:/a\#ifdef CONFIG_KSU\n\tksu_handle_post_execveat(&fd, &filename, &argv, &envp, &flags, &retval);\n#endif
+                }' fs/exec.c
+            elif (( (FIRST_VERSION == 4 && SECOND_VERSION >= 18) || (FIRST_VERSION == 5 && SECOND_VERSION <= 8) )); then
+                sed -i '/^static int __do_execve_file(/i\#ifdef CONFIG_KSU\n__attribute__((hot))\nextern int ksu_handle_execveat(int *fd, struct filename **filename_ptr,\n\t\t\t\tvoid *argv, void *envp, int *flags);\n__attribute__((hot))\nextern int ksu_handle_post_execveat(int *fd, struct filename **filename_ptr,\n\t\t\t\tvoid *argv, void *envp, int *flags, int *retval);\n#endif\n' fs/exec.c
+                sed -i '/^static int __do_execve_file(/,/^}/{
+                    /return PTR_ERR(filename);/a\#ifdef CONFIG_KSU\n\tif (filename)\n\t\tksu_handle_execveat(&fd, &filename, &argv, &envp, &flags);\n#endif
+                    /\/\* execve succeeded \*\//,/^out:/{
+                        /^\tif (filename)$/{N;/^\tif (filename)\n\t\tputname(filename);$/d}
+                        s/^\treturn retval;$/\tgoto out_ret;/
+                    }
+                    /^out_ret:/a\#ifdef CONFIG_KSU\n\tif (filename)\n\t\tksu_handle_post_execveat(&fd, &filename, &argv, &envp, &flags, &retval);\n#endif
+                }' fs/exec.c
+            else
+                sed -i '/^static int do_execveat_common(/i\#ifdef CONFIG_KSU\n__attribute__((hot))\nextern int ksu_handle_execveat(int *fd, struct filename **filename_ptr,\n\t\t\t\tvoid *argv, void *envp, int *flags);\n__attribute__((hot))\nextern int ksu_handle_post_execveat(int *fd, struct filename **filename_ptr,\n\t\t\t\tvoid *argv, void *envp, int *flags, int *retval);\n#endif\n' fs/exec.c
+                sed -i '/^static int do_execveat_common(/,/^}/{
+                    /return PTR_ERR(filename);/a\#ifdef CONFIG_KSU\n\tksu_handle_execveat(&fd, &filename, &argv, &envp, &flags);\n#endif
+                    /\/\* execve succeeded \*\//,/^out:/{
+                        /^\tputname(filename);$/d
+                        s/^\treturn retval;$/\tgoto out_ret;/
+                    }
+                    /^out_ret:/a\#ifdef CONFIG_KSU\n\tksu_handle_post_execveat(&fd, &filename, &argv, &envp, &flags, &retval);\n#endif
+                }' fs/exec.c
+            fi
+        else
+            if grep -q "^static int __do_execve_file(" "fs/exec.c"; then
+                sed -i '/^static int __do_execve_file(/,/^}/{
+                    /if (IS_ERR(filename))/i\#ifdef CONFIG_KSU\n\textern int ksu_handle_execveat(int *, struct filename **, void *, void *, int *);\n\tksu_handle_execveat(&fd, &filename, &argv, &envp, &flags);\n#endif\n
+                }' fs/exec.c
+            elif grep -q "^static int do_execveat_common(" "fs/exec.c"; then
+                sed -i '/^static int do_execveat_common(/,/^}/{
+                    /if (IS_ERR(filename))/i\#ifdef CONFIG_KSU\n\textern int ksu_handle_execveat(int *, struct filename **, void *, void *, int *);\n\tksu_handle_execveat(&fd, &filename, &argv, &envp, &flags);\n#endif\n
+                }' fs/exec.c
+            else
+                sed -i '/^static int do_execve_common(/,/^}/{
+                    /if (IS_ERR(filename))/i\#ifdef CONFIG_KSU\n\textern int ksu_handle_execveat(int *, struct filename **, void *, void *, int *);\n\tksu_handle_execveat((int *)AT_FDCWD, &filename, &argv, &envp, NULL);\n#endif\n
+                }' fs/exec.c
+            fi
+        fi
 
         if grep -q "ksu_handle_execveat" "fs/exec.c"; then
             echo "[+] fs/exec.c Patched!"
@@ -76,7 +116,12 @@ for i in "${patch_files[@]}"; do
         ;;
     ## read_write.c
     fs/read_write.c)
-        if grep -rq --include="*.c" --include="*.h" "ksu_handle_sys_read_fd" "drivers/kernelsu/" && ! grep -rqw --include="*.c" --include="*.h" "ksu_handle_sys_read" "drivers/kernelsu/" >/dev/null 2>&1; then
+        if grep -q "config KSU_MANUAL_HOOK_AUTO_INITRC_HOOK" "drivers/kernelsu/Kconfig" 2>/dev/null \
+           && (( FIRST_VERSION < 6 || (FIRST_VERSION == 6 && SECOND_VERSION < 8) )) \
+           && ! grep -Eq "^(# CONFIG_KSU_MANUAL_HOOK_AUTO_INITRC_HOOK is not set|CONFIG_KSU_MANUAL_HOOK_AUTO_INITRC_HOOK=n)" "${DEFCONFIG_PATH:-/dev/null}" 2>/dev/null; then
+            echo "[-] KernelSU uses auto initrc LSM hook, Skipped."
+
+        elif grep -rq --include="*.c" --include="*.h" "ksu_handle_sys_read_fd" "drivers/kernelsu/" && ! grep -rqw --include="*.c" --include="*.h" "ksu_handle_sys_read" "drivers/kernelsu/" >/dev/null 2>&1; then
             echo "[-] KernelSU have no ksu_handle_sys_read, Skipped."
 
         elif grep -rq --include="*.c" --include="*.h" "ksu_handle_sys_read" "drivers/kernelsu/" >/dev/null 2>&1; then
@@ -163,7 +208,11 @@ for i in "${patch_files[@]}"; do
     # drivers changes
     ## input/input.c
     drivers/input/input.c)
-        if grep -rq --include="*.c" --include="*.h" "ksu_handle_input_handle_event" "drivers/kernelsu/" >/dev/null 2>&1; then
+        if grep -q "config KSU_MANUAL_HOOK_AUTO_INPUT_HOOK" "drivers/kernelsu/Kconfig" 2>/dev/null \
+           && ! grep -Eq "^(# CONFIG_KSU_MANUAL_HOOK_AUTO_INPUT_HOOK is not set|CONFIG_KSU_MANUAL_HOOK_AUTO_INPUT_HOOK=n)" "${DEFCONFIG_PATH:-/dev/null}" 2>/dev/null; then
+            echo "[-] KernelSU uses auto input_handler hook, Skipped."
+
+        elif grep -rq --include="*.c" --include="*.h" "ksu_handle_input_handle_event" "drivers/kernelsu/" >/dev/null 2>&1; then
             sed -i '/^void input_event(struct input_dev \*dev,/i \#ifdef CONFIG_KSU\nextern bool ksu_input_hook __read_mostly;\nextern __attribute__((cold)) int ksu_handle_input_handle_event(\n\t\t\tunsigned int *type, unsigned int *code, int *value);\n#endif' drivers/input/input.c
             sed -i '0,/if (is_event_supported(type, dev->evbit, EV_MAX)) {/{s/if (is_event_supported(type, dev->evbit, EV_MAX)) {/\n#ifdef CONFIG_KSU\n\tif (unlikely(ksu_input_hook))\n\t\tksu_handle_input_handle_event(\&type, \&code, \&value);\n#endif\n\tif (is_event_supported(type, dev->evbit, EV_MAX)) {/}' drivers/input/input.c
 
@@ -218,23 +267,6 @@ for i in "${patch_files[@]}"; do
         ;;
     ## selinux/hooks.c
     security/selinux/hooks.c)
-        if grep -q "security_secid_to_secctx" "security/selinux/hooks.c" >/dev/null 2>&1; then
-            echo "[-] Detected security_secid_to_secctx existed, security/selinux/hooks.c Patched!"
-        elif [ "$FIRST_VERSION" -lt 5 ] && [ "$SECOND_VERSION" -lt 10 ]; then
-            sed -i '/int nnp = (bprm->unsafe & LSM_UNSAFE_NO_NEW_PRIVS);/i\#ifdef CONFIG_KSU\n    static u32 ksu_sid;\n    char *secdata;\n#endif' security/selinux/hooks.c
-            sed -i '/if (!nnp && !nosuid)/i\#ifdef CONFIG_KSU\n    int error;\n    u32 seclen;\n#endif' security/selinux/hooks.c
-            sed -i '/return 0; \/\* No change in credentials \*\//a\\n#ifdef CONFIG_KSU\n    if (!ksu_sid)\n        security_secctx_to_secid("u:r:su:s0", strlen("u:r:su:s0"), &ksu_sid);\n\n    error = security_secid_to_secctx(old_tsec->sid, &secdata, &seclen);\n    if (!error) {\n        rc = strcmp("u:r:init:s0", secdata);\n        security_release_secctx(secdata, seclen);\n        if (rc == 0 && new_tsec->sid == ksu_sid)\n            return 0;\n    }\n#endif' security/selinux/hooks.c
-
-            if grep -q "security_secid_to_secctx" "security/selinux/hooks.c"; then
-                echo "[+] security/selinux/hooks.c Patched!"
-                echo "[+] Count: $(grep -c "security_secid_to_secctx" "security/selinux/hooks.c")"
-            else
-                echo "[-] security/selinux/hooks.c patch failed for unknown reasons, please provide feedback in time."
-            fi
-        else
-            echo "[-] Kernel needn't selinux fix, Skipped."
-        fi
-
         if [ "$FIRST_VERSION" -lt 4 ] && [ "$SECOND_VERSION" -lt 19 ]; then
             sed -i 's/static struct security_operations selinux_ops/struct security_operations selinux_ops/' security/selinux/hooks.c
 
@@ -280,24 +312,6 @@ for i in "${patch_files[@]}"; do
 
         echo "======================================"
         ;;
-    ## selinux/ss/services.c
-    security/selinux/ss/services.c)
-        if grep -q "selinux_state" "security/selinux/include/security.h" >/dev/null 2>&1; then
-            echo "[-] Kernel needn't selinux_state fix, Skipped."
-
-        elif [ "$FIRST_VERSION" -lt 5 ] && [ "$SECOND_VERSION" -lt 15 ]; then
-            sed -i 's/static DEFINE_RWLOCK(policy_rwlock);/DEFINE_RWLOCK(policy_rwlock);/' security/selinux/ss/services.c
-
-            if ! grep -q "static DEFINE_RWLOCK" "security/selinux/ss/services.c"; then
-                echo "[+] security/selinux/hooks.c Patched!"
-                echo "[+] Count: $(grep -c "static DEFINE_RWLOCK" "security/selinux/ss/services.c")"
-            else
-                echo "[-] security/selinux/hooks.c patch failed for unknown reasons, please provide feedback in time."
-            fi
-        fi
-
-        echo "======================================"
-        ;;
 
     # kernel/ changes
     ## kernel/reboot.c
@@ -332,7 +346,12 @@ extern int ksu_handle_sys_reboot(int magic1, int magic2, unsigned int cmd, void 
         ;;
     ## kernel/sys.c
     kernel/sys.c)
-        if grep -rq --include="*.c" --include="*.h" "ksu_handle_setresuid_cred" "drivers/kernelsu/" >/dev/null 2>&1; then
+        if grep -q "config KSU_MANUAL_HOOK_AUTO_SETUID_HOOK" "drivers/kernelsu/Kconfig" 2>/dev/null \
+           && (( FIRST_VERSION < 6 || (FIRST_VERSION == 6 && SECOND_VERSION < 8) )) \
+           && ! grep -Eq "^(# CONFIG_KSU_MANUAL_HOOK_AUTO_SETUID_HOOK is not set|CONFIG_KSU_MANUAL_HOOK_AUTO_SETUID_HOOK=n)" "${DEFCONFIG_PATH:-/dev/null}" 2>/dev/null; then
+            echo "[-] KernelSU uses auto setuid LSM hook, Skipped."
+
+        elif grep -rq --include="*.c" --include="*.h" "ksu_handle_setresuid_cred" "drivers/kernelsu/" >/dev/null 2>&1; then
             echo "[-] KernelSU needn't ksu_handle_setresuid, Skipped."
 
         elif grep -rq --include="*.c" --include="*.h" "ksu_handle_setresuid" "drivers/kernelsu/" >/dev/null 2>&1; then
