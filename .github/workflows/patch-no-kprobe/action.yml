@@ -20,7 +20,7 @@ runs:
           elif [[ ${{ env.HOOK_METHOD }} == "syscall" ]]; then
             # Core
             cp /tmp/Patches/syscall_hook_patches.sh ./
-            bash syscall_hook_patches.sh ./
+            DEFCONFIG_PATH="./arch/${{ env.KERNEL_ARCH }}/configs/${{ env.DEFCONFIG_NAME }}" bash syscall_hook_patches.sh ./
 
             echo "[+] executed syscall hook successfully."
 
@@ -41,8 +41,8 @@ runs:
           elif [[ "${{ env.KPM_ENABLE }}" == "true" ]]; then
             echo "[+] Detected KPM, Skipped."
 
-          elif grep -q "CONFIG_KALLSYMS=y" "./arch/"${{ env.KERNEL_ARCH }}"/configs/${{ env.DEFCONFIG_NAME }}" && grep -q "CONFIG_KALLSYMS_ALL=y" "./arch/"${{ env.KERNEL_ARCH }}"/configs/${{ env.DEFCONFIG_NAME }}" >/dev/null 2>&1; then
-            echo "[+] Detected KALLSYMS enabled, Skipped."
+          elif grep -q "^CONFIG_KALLSYMS_ALL=y" "./arch/${{ env.KERNEL_ARCH }}/configs/${{ env.DEFCONFIG_NAME }}" >/dev/null 2>&1; then
+            echo "[+] Detected KALLSYMS_ALL enabled, Skipped."
 
           else
             if grep "const write_op" "security/selinux/selinuxfs.c" >/dev/null 2>&1; then
@@ -62,13 +62,24 @@ runs:
 
             echo "[+] Removed write_op, sel_handle_status_ops, security_dump_masked_av, context_struct_compute_av and inode_doinit_with_dentry static state."
 
-            if [ "$FIRST_VERSION" -lt 5 ] && [ "$SECOND_VERSION" -lt 15 ]; then
+            if grep -q "selinux_state" "security/selinux/include/security.h" >/dev/null 2>&1; then
+                echo "[-] Kernel needn't selinux_state fix, Skipped."
+
+            elif [ "$FIRST_VERSION" -lt 5 ] && [ "$SECOND_VERSION" -lt 15 ]; then
                 if grep -q "sel_mutex" "security/selinux/selinuxfs.c" >/dev/null 2>&1; then
                     sed -i 's/^static DEFINE_MUTEX(sel_mutex)/DEFINE_MUTEX(sel_mutex)/' security/selinux/selinuxfs.c
                     echo "[+] Removed sel_mutex static state."
 
                 else
                     echo "[-] Your Kernel haven't sel_mutex, Skipped."
+                fi
+
+                if grep -q "policy_rwlock" "security/selinux/ss/services.c" >/dev/null 2>&1; then
+                    sed -i 's/^static DEFINE_RWLOCK(policy_rwlock);/DEFINE_RWLOCK(policy_rwlock);/' security/selinux/ss/services.c
+                    echo "[+] Removed policy_rwlock static state."
+
+                else
+                    echo "[-] Your Kernel haven't policy_rwlock, Skipped."
                 fi
 
                 if grep -q "selinux_status_page" "security/selinux/ss/status.c" >/dev/null 2>&1; then
